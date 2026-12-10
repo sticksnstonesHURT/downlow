@@ -1,0 +1,37 @@
+# Python environments
+.venv/
+venv/
+env/
+
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Test and coverage
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Local downloads and test data
+downloads/
+test-home/
+
+# Bundled runtime binaries (downloaded during packaging)
+bin/
+
+# Build artifacts
+build/
+dist/
+*.spec
+
+# Local configuration
+.env
+.env.*
+*.local
+
+# OS/editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
