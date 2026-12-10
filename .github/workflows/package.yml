@@ -1,0 +1,150 @@
+name: Package
+
+on:
+  workflow_call:
+    inputs:
+      release_version:
+        description: "Version label recorded in VERSIONS.txt"
+        required: false
+        type: string
+        default: "dev"
+  workflow_dispatch:
+    inputs:
+      release_version:
+        description: "Version label recorded in VERSIONS.txt"
+        required: false
+        type: string
+        default: "dev"
+
+permissions:
+  contents: read
+
+env:
+  YTDLP_VERSION: "2026.12.06"
+  FFMPEG_RELEASE_TAG: "autobuild-2026-12-06-21-58"
+  FFMPEG_BUILD_ID: "ffmpeg-N-129634-g20ecb7c5bf"
+  DENO_VERSION: "v2.9.8"
+
+jobs:
+  package:
+    name: Package (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Windows x64
+            os: windows-2025
+            arch: x64
+            artifact: yt-windows-x64.tar.gz
+            ytdlp_asset: yt-dlp.exe
+            ffmpeg_asset: ffmpeg-N-129634-g20ecb7c5bf-win64-gpl.zip
+            ffmpeg_dir: ffmpeg-N-129634-g20ecb7c5bf-win64-gpl
+            deno_asset: deno-x86_64-pc-windows-msvc.zip
+          - label: Windows ARM64
+            os: windows-11-arm
+            arch: arm64
+            artifact: yt-windows-arm64.tar.gz
+            ytdlp_asset: yt-dlp_arm64.exe
+            ffmpeg_asset: ffmpeg-N-129634-g20ecb7c5bf-winarm64-gpl.zip
+            ffmpeg_dir: ffmpeg-N-129634-g20ecb7c5bf-winarm64-gpl
+            deno_asset: deno-aarch64-pc-windows-msvc.zip
+          - label: Linux x64
+            os: ubuntu-24.04
+            arch: x64
+            artifact: yt-linux-x64.tar.gz
+            ytdlp_asset: yt-dlp_linux
+            ffmpeg_asset: ffmpeg-N-129634-g20ecb7c5bf-linux64-gpl.tar.xz
+            ffmpeg_dir: ffmpeg-N-129634-g20ecb7c5bf-linux64-gpl
+            deno_asset: deno-x86_64-unknown-linux-gnu.zip
+          - label: Linux ARM64
+            os: ubuntu-24.04-arm
+            arch: arm64
+            artifact: yt-linux-arm64.tar.gz
+            ytdlp_asset: yt-dlp_linux_aarch64
+            ffmpeg_asset: ffmpeg-N-129634-g20ecb7c5bf-linuxarm64-gpl.tar.xz
+            ffmpeg_dir: ffmpeg-N-129634-g20ecb7c5bf-linuxarm64-gpl
+            deno_asset: deno-aarch64-unknown-linux-gnu.zip
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python 3.12 (${{ matrix.arch }})
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          architecture: ${{ matrix.arch }}
+          cache: "pip"
+          cache-dependency-path: |
+            requirements-dev.txt
+            requirements-build.txt
+
+      - name: Install test and build dependencies
+        run: python -m pip install -r requirements-dev.txt -r requirements-build.txt
+
+      - name: Run existing pytest suite
+        run: python -m pytest -v
+
+      - name: Build standalone executable with PyInstaller (--onedir)
+        run: python -m PyInstaller --noconfirm --clean --onedir --name yt yt.py
+
+      - name: Bundle yt-dlp, FFmpeg, and Deno (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p dist/yt/bin
+          curl -fL "https://github.com/yt-dlp/yt-dlp/releases/download/${YTDLP_VERSION}/${{ matrix.ytdlp_asset }}" -o dist/yt/bin/yt-dlp
+          chmod +x dist/yt/bin/yt-dlp
+
+          curl -fL "https://github.com/yt-dlp/FFmpeg-Builds/releases/download/${FFMPEG_RELEASE_TAG}/${{ matrix.ffmpeg_asset }}" -o ffmpeg.tar.xz
+          tar -xf ffmpeg.tar.xz
+          cp "${{ matrix.ffmpeg_dir }}/bin/ffmpeg" dist/yt/bin/
+          cp "${{ matrix.ffmpeg_dir }}/bin/ffprobe" dist/yt/bin/
+          chmod +x dist/yt/bin/ffmpeg dist/yt/bin/ffprobe
+
+          curl -fL "https://github.com/denoland/deno/releases/download/${DENO_VERSION}/${{ matrix.deno_asset }}" -o deno.zip
+          unzip -o deno.zip -d dist/yt/bin/
+          chmod +x dist/yt/bin/deno
+
+      - name: Bundle yt-dlp, FFmpeg, and Deno (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist\yt\bin | Out-Null
+          Invoke-WebRequest -Uri "https://github.com/yt-dlp/yt-dlp/releases/download/$env:YTDLP_VERSION/${{ matrix.ytdlp_asset }}" -OutFile "dist\yt\bin\yt-dlp.exe"
+
+          Invoke-WebRequest -Uri "https://github.com/yt-dlp/FFmpeg-Builds/releases/download/$env:FFMPEG_RELEASE_TAG/${{ matrix.ffmpeg_asset }}" -OutFile "ffmpeg.zip"
+          Expand-Archive -Path "ffmpeg.zip" -DestinationPath "ffmpeg_tmp" -Force
+          Copy-Item "ffmpeg_tmp\${{ matrix.ffmpeg_dir }}\bin\ffmpeg.exe" "dist\yt\bin\"
+          Copy-Item "ffmpeg_tmp\${{ matrix.ffmpeg_dir }}\bin\ffprobe.exe" "dist\yt\bin\"
+
+          Invoke-WebRequest -Uri "https://github.com/denoland/deno/releases/download/$env:DENO_VERSION/${{ matrix.deno_asset }}" -OutFile "deno.zip"
+          Expand-Archive -Path "deno.zip" -DestinationPath "dist\yt\bin" -Force
+
+      - name: Record bundled component versions
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ inputs.release_version }}
+        run: |
+          {
+            echo "yt-cli: ${RELEASE_VERSION}"
+            echo "yt-dlp: ${YTDLP_VERSION}"
+            echo "ffmpeg: ${FFMPEG_RELEASE_TAG} (${{ matrix.ffmpeg_asset }})"
+            echo "deno: ${DENO_VERSION}"
+          } > dist/yt/VERSIONS.txt
+
+      - name: Validate packaged artifact
+        run: python scripts/validate_package.py dist/yt
+
+      - name: Archive packaged bundle
+        shell: bash
+        run: tar -czf "${{ matrix.artifact }}" -C dist yt
+
+      - name: Upload packaged artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.artifact }}
+          archive: false
+          if-no-files-found: error
