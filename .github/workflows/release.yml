@@ -1,0 +1,82 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: read
+
+jobs:
+  validate-tag:
+    name: Validate semantic version tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.check.outputs.tag }}
+      already_published: ${{ steps.check.outputs.already_published }}
+    steps:
+      - name: Validate tag format and check existing release assets
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "ERROR: Tag '$TAG' does not match strict semantic versioning (vX.Y.Z)." >&2
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+          # Avoid rebuilding if a verified release with all expected assets already exists for this tag
+          if gh release view "$TAG" --repo "$REPO" --json assets --jq '.assets[].name' > existing_assets.txt 2>/dev/null; then
+            if grep -qx "yt-windows-x64.tar.gz" existing_assets.txt && \
+               grep -qx "yt-windows-arm64.tar.gz" existing_assets.txt && \
+               grep -qx "yt-linux-x64.tar.gz" existing_assets.txt && \
+               grep -qx "yt-linux-arm64.tar.gz" existing_assets.txt && \
+               grep -qx "checksums.sha256" existing_assets.txt; then
+              echo "already_published=true" >> "$GITHUB_OUTPUT"
+              echo "Release $TAG already has all verified artifacts; skipping rebuild."
+              exit 0
+            fi
+          fi
+          echo "already_published=false" >> "$GITHUB_OUTPUT"
+
+  package:
+    needs: validate-tag
+    if: needs.validate-tag.outputs.already_published == 'false'
+    uses: ./.github/workflows/package.yml
+    with:
+      release_version: ${{ needs.validate-tag.outputs.tag }}
+
+  publish:
+    name: Publish GitHub Release
+    needs: [validate-tag, package]
+    if: needs.validate-tag.outputs.already_published == 'false'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download all packaged artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: release-files
+          merge-multiple: true
+
+      - name: Generate SHA-256 checksums
+        working-directory: release-files
+        run: |
+          sha256sum yt-*.tar.gz > checksums.sha256
+          cat checksums.sha256
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          files: |
+            release-files/yt-*.tar.gz
+            release-files/checksums.sha256
+          generate_release_notes: true
+          fail_on_unmatched_files: true
