@@ -32,10 +32,10 @@ jobs:
 
           # Avoid rebuilding if a verified release with all expected assets already exists for this tag
           if gh release view "$TAG" --repo "$REPO" --json assets --jq '.assets[].name' > existing_assets.txt 2>/dev/null; then
-            if grep -qx "yt-windows-x64.tar.gz" existing_assets.txt && \
-               grep -qx "yt-windows-arm64.tar.gz" existing_assets.txt && \
-               grep -qx "yt-linux-x64.tar.gz" existing_assets.txt && \
-               grep -qx "yt-linux-arm64.tar.gz" existing_assets.txt && \
+            if grep -qx "downlow-windows-x64.zip" existing_assets.txt && \
+               grep -qx "downlow-windows-arm64.zip" existing_assets.txt && \
+               grep -qx "downlow-linux-x64.tar.gz" existing_assets.txt && \
+               grep -qx "downlow-linux-arm64.tar.gz" existing_assets.txt && \
                grep -qx "checksums.sha256" existing_assets.txt; then
               echo "already_published=true" >> "$GITHUB_OUTPUT"
               echo "Release $TAG already has all verified artifacts; skipping rebuild."
@@ -65,18 +65,20 @@ jobs:
         with:
           path: release-files
           merge-multiple: true
+          skip-decompress: true
 
       - name: Generate SHA-256 checksums
         working-directory: release-files
         run: |
-          sha256sum yt-*.tar.gz > checksums.sha256
+          sha256sum downlow-*.zip downlow-*.tar.gz > checksums.sha256
           cat checksums.sha256
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v3
         with:
           files: |
-            release-files/yt-*.tar.gz
+            release-files/downlow-*.zip
+            release-files/downlow-*.tar.gz
             release-files/checksums.sha256
           generate_release_notes: true
           fail_on_unmatched_files: true

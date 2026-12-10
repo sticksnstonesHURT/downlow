@@ -1,0 +1,424 @@
+#!/usr/bin/env python3
+"""Validate Downlow's central dependency manifest (config/tool-versions.yml)."""
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+import yaml
+
+SUPPORTED_TARGETS: tuple[str, ...] = (
+    "windows-x64",
+    "windows-arm64",
+    "linux-x64",
+    "linux-arm64",
+)
+
+EXPECTED_RELEASE_ARCHIVES: dict[str, str] = {
+    "windows-x64": "downlow-windows-x64.zip",
+    "windows-arm64": "downlow-windows-arm64.zip",
+    "linux-x64": "downlow-linux-x64.tar.gz",
+    "linux-arm64": "downlow-linux-arm64.tar.gz",
+}
+
+REQUIRED_TOOLS: dict[str, tuple[str, ...]] = {
+    "yt-dlp": ("yt-dlp",),
+    "ffmpeg": ("ffmpeg", "ffprobe"),
+    "deno": ("deno",),
+}
+
+REQUIRED_PYTHON_PACKAGES: tuple[str, ...] = ("pyinstaller", "pytest", "pyyaml")
+
+ALLOWED_ARCHIVE_TYPES: frozenset[str] = frozenset({"binary", "zip", "tar.xz"})
+
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+PYTHON_VERSION_RE = re.compile(r"^\d+\.\d+(?:\.\d+)?$")
+PIP_VERSION_RE = re.compile(r"^\d+(?:\.\d+)+(?:[a-zA-Z0-9._-]*)?$")
+TOOL_VERSION_PATTERNS: dict[str, re.Pattern[str]] = {
+    "yt-dlp": re.compile(r"^\d{4}\.\d{2}\.\d{2}(?:\.\d+)?$"),
+    "ffmpeg": re.compile(r"^(?:N-\d+-g[0-9a-f]{7,}|\d+\.\d+(?:\.\d+)?)$"),
+    "deno": re.compile(r"^\d+\.\d+\.\d+$"),
+}
+TOOL_TAG_PATTERNS: dict[str, re.Pattern[str]] = {
+    "yt-dlp": re.compile(r"^\d{4}\.\d{2}\.\d{2}(?:\.\d+)?$"),
+    "ffmpeg": re.compile(r"^autobuild-\d{4}-\d{2}-\d{2}-\d{2}-\d{2}$"),
+    "deno": re.compile(r"^v\d+\.\d+\.\d+$"),
+}
+FLOATING_URL_MARKERS: tuple[str, ...] = (
+    "/releases/latest",
+    "/download/latest/",
+    "latest-win",
+    "latest-linux",
+)
+
+
+def _is_non_empty_str(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _validate_https_url(
+    url: Any,
+    field: str,
+    errors: list[str],
+    *,
+    disallow_floating: bool = True,
+) -> None:
+    if not _is_non_empty_str(url):
+        errors.append(f"{field}: must be a non-empty HTTPS URL string")
+        return
+    parsed = urlparse(url)
+    if parsed.scheme != "https" or not parsed.netloc:
+        errors.append(f"{field}: must be a valid https:// URL (got {url!r})")
+        return
+    if disallow_floating:
+        lower = url.lower()
+        for marker in FLOATING_URL_MARKERS:
+            if marker in lower:
+                errors.append(f"{field}: floating/latest URL is not allowed ({url!r})")
+                return
+
+
+def _parse_pinned_requirements(req_path: Path) -> dict[str, str]:
+    pins: dict[str, str] = {}
+    for raw_line in req_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if "==" in line:
+            pkg, ver = line.split("==", 1)
+            pins[pkg.strip().lower()] = ver.strip()
+    return pins
+
+
+def load_manifest(path: Path) -> dict[str, Any]:
+    """Load YAML manifest from disk and ensure top-level mapping."""
+    if not path.is_file():
+        raise FileNotFoundError(f"Manifest file not found: {path}")
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("Manifest root must be a YAML mapping")
+    return data
+
+
+def validate_manifest_data(
+    data: Any,
+    *,
+    require_checksums: bool = False,
+    repo_root: Path | None = None,
+) -> tuple[list[str], list[str]]:
+    """Validate parsed manifest data.
+
+    Returns (errors, warnings). Any error means the manifest is invalid.
+    """
+    errors: list[str] = []
+    warnings: list[str] = []
+
+    if not isinstance(data, dict):
+        return (["Manifest root must be a YAML mapping"], warnings)
+
+    # 1. Schema version
+    if data.get("schema_version") != 1:
+        errors.append("schema_version: must be integer 1")
+
+    # 2. Project section
+    project = data.get("project")
+    if not isinstance(project, dict):
+        errors.append("project: must be a mapping")
+    else:
+        if project.get("name") != "Downlow":
+            errors.append("project.name: must be 'Downlow'")
+        if project.get("cli_command") != "yt":
+            errors.append("project.cli_command: must be 'yt'")
+
+        targets = project.get("supported_targets")
+        if not isinstance(targets, list) or tuple(targets) != SUPPORTED_TARGETS:
+            errors.append(
+                f"project.supported_targets: must be exact list {list(SUPPORTED_TARGETS)}"
+            )
+
+        archives = project.get("release_archives")
+        if not isinstance(archives, dict):
+            errors.append("project.release_archives: must be a mapping")
+        else:
+            extra_arch_keys = set(archives.keys()) - set(SUPPORTED_TARGETS)
+            missing_arch_keys = set(SUPPORTED_TARGETS) - set(archives.keys())
+            if missing_arch_keys:
+                errors.append(
+                    f"project.release_archives: missing targets {sorted(missing_arch_keys)}"
+                )
+            if extra_arch_keys:
+                errors.append(
+                    f"project.release_archives: unsupported targets {sorted(extra_arch_keys)}"
+                )
+            for target, expected_name in EXPECTED_RELEASE_ARCHIVES.items():
+                actual = archives.get(target)
+                if actual != expected_name:
+                    errors.append(
+                        f"project.release_archives.{target}: expected {expected_name!r}, got {actual!r}"
+                    )
+
+    # 3. Python toolchain section
+    toolchain = data.get("python_toolchain")
+    if not isinstance(toolchain, dict):
+        errors.append("python_toolchain: must be a mapping")
+    else:
+        py_ver = toolchain.get("python_version")
+        if not _is_non_empty_str(py_ver) or not PYTHON_VERSION_RE.match(py_ver):
+            errors.append(f"python_toolchain.python_version: invalid version {py_ver!r}")
+
+        packages = toolchain.get("packages")
+        if not isinstance(packages, dict):
+            errors.append("python_toolchain.packages: must be a mapping")
+        else:
+            for req_pkg in REQUIRED_PYTHON_PACKAGES:
+                ver = packages.get(req_pkg)
+                if not _is_non_empty_str(ver) or not PIP_VERSION_RE.match(ver):
+                    errors.append(
+                        f"python_toolchain.packages.{req_pkg}: must be a pinned version string (got {ver!r})"
+                    )
+
+            if repo_root is not None:
+                req_files = toolchain.get("requirements_files")
+                if not isinstance(req_files, dict) or not req_files:
+                    errors.append(
+                        "python_toolchain.requirements_files: must be a non-empty mapping"
+                    )
+                else:
+                    discovered_pins: dict[str, str] = {}
+                    for label, rel_path in req_files.items():
+                        if not _is_non_empty_str(rel_path):
+                            errors.append(
+                                f"python_toolchain.requirements_files.{label}: must be a non-empty path"
+                            )
+                            continue
+                        full_path = repo_root / rel_path
+                        if not full_path.is_file():
+                            errors.append(
+                                f"python_toolchain.requirements_files.{label}: file not found ({rel_path})"
+                            )
+                            continue
+                        discovered_pins.update(_parse_pinned_requirements(full_path))
+
+                    for pkg_name, manifest_ver in packages.items():
+                        norm = str(pkg_name).lower()
+                        if norm not in discovered_pins:
+                            errors.append(
+                                f"python_toolchain.packages.{pkg_name}: missing pinned requirement "
+                                f"'{pkg_name}=={manifest_ver}' in requirements files"
+                            )
+                        elif discovered_pins[norm] != manifest_ver:
+                            errors.append(
+                                f"python_toolchain.packages.{pkg_name}: version {manifest_ver!r} "
+                                f"does not match requirements file pin {discovered_pins[norm]!r}"
+                            )
+
+    # 4. Bundled tools section
+    tools = data.get("tools")
+    if not isinstance(tools, dict):
+        errors.append("tools: must be a mapping")
+        return errors, warnings
+
+    missing_tools = set(REQUIRED_TOOLS.keys()) - set(tools.keys())
+    extra_tools = set(tools.keys()) - set(REQUIRED_TOOLS.keys())
+    if missing_tools:
+        errors.append(f"tools: missing required tool entries {sorted(missing_tools)}")
+    if extra_tools:
+        errors.append(f"tools: unsupported tool entries {sorted(extra_tools)}")
+
+    for tool_name, expected_bins in REQUIRED_TOOLS.items():
+        tool = tools.get(tool_name)
+        prefix = f"tools.{tool_name}"
+        if not isinstance(tool, dict):
+            errors.append(f"{prefix}: must be a mapping")
+            continue
+
+        version = tool.get("version")
+        if not _is_non_empty_str(version) or not TOOL_VERSION_PATTERNS[tool_name].match(version):
+            errors.append(f"{prefix}.version: invalid format {version!r}")
+
+        release_tag = tool.get("release_tag")
+        if not _is_non_empty_str(release_tag) or not TOOL_TAG_PATTERNS[tool_name].match(release_tag):
+            errors.append(f"{prefix}.release_tag: invalid format {release_tag!r}")
+
+        if tool_name == "deno" and _is_non_empty_str(version) and _is_non_empty_str(release_tag):
+            if release_tag != f"v{version}":
+                errors.append(
+                    f"{prefix}.release_tag: expected 'v{version}' to match version {version!r}"
+                )
+
+        if tool_name == "yt-dlp" and _is_non_empty_str(version) and _is_non_empty_str(release_tag):
+            if release_tag != version:
+                errors.append(
+                    f"{prefix}.release_tag: expected {version!r} to match version {version!r}"
+                )
+
+        if tool_name == "ffmpeg" and _is_non_empty_str(version):
+            build_id = tool.get("build_id")
+            if build_id != f"ffmpeg-{version}":
+                errors.append(
+                    f"{prefix}.build_id: expected 'ffmpeg-{version}' (got {build_id!r})"
+                )
+
+        repo = tool.get("upstream_repo")
+        if not _is_non_empty_str(repo) or not REPO_RE.match(repo):
+            errors.append(f"{prefix}.upstream_repo: must be 'owner/repo' (got {repo!r})")
+
+        _validate_https_url(tool.get("release_url"), f"{prefix}.release_url", errors)
+
+        if "checksum_source_url" in tool and tool["checksum_source_url"] is not None:
+            _validate_https_url(
+                tool["checksum_source_url"], f"{prefix}.checksum_source_url", errors
+            )
+        if "signature_source_url" in tool and tool["signature_source_url"] is not None:
+            _validate_https_url(
+                tool["signature_source_url"], f"{prefix}.signature_source_url", errors
+            )
+
+        binaries = tool.get("binaries")
+        if not isinstance(binaries, list) or tuple(binaries) != expected_bins:
+            errors.append(f"{prefix}.binaries: must be exact list {list(expected_bins)}")
+
+        assets = tool.get("assets")
+        if not isinstance(assets, dict):
+            errors.append(f"{prefix}.assets: must be a mapping")
+            continue
+
+        missing_targets = set(SUPPORTED_TARGETS) - set(assets.keys())
+        extra_targets = set(assets.keys()) - set(SUPPORTED_TARGETS)
+        if missing_targets:
+            errors.append(f"{prefix}.assets: missing targets {sorted(missing_targets)}")
+        if extra_targets:
+            errors.append(f"{prefix}.assets: unsupported targets {sorted(extra_targets)}")
+
+        for target in SUPPORTED_TARGETS:
+            asset = assets.get(target)
+            a_prefix = f"{prefix}.assets.{target}"
+            if not isinstance(asset, dict):
+                errors.append(f"{a_prefix}: must be a mapping")
+                continue
+
+            filename = asset.get("filename")
+            if not _is_non_empty_str(filename) or "/" in filename or "\\" in filename:
+                errors.append(f"{a_prefix}.filename: must be a plain filename (got {filename!r})")
+
+            url = asset.get("url")
+            _validate_https_url(url, f"{a_prefix}.url", errors)
+            if _is_non_empty_str(url) and _is_non_empty_str(filename):
+                url_path = urlparse(url).path
+                if not url_path.endswith(f"/{filename}"):
+                    errors.append(
+                        f"{a_prefix}.url: URL path must end with '/{filename}' (got {url!r})"
+                    )
+                if _is_non_empty_str(release_tag) and f"/{release_tag}/" not in url_path:
+                    errors.append(
+                        f"{a_prefix}.url: URL must reference pinned release_tag {release_tag!r}"
+                    )
+
+            if "checksum_url" in asset and asset["checksum_url"] is not None:
+                _validate_https_url(asset["checksum_url"], f"{a_prefix}.checksum_url", errors)
+
+            archive_type = asset.get("archive_type")
+            if archive_type not in ALLOWED_ARCHIVE_TYPES:
+                errors.append(
+                    f"{a_prefix}.archive_type: must be one of {sorted(ALLOWED_ARCHIVE_TYPES)} (got {archive_type!r})"
+                )
+
+            extract_paths = asset.get("extract_paths")
+            if archive_type == "binary":
+                if extract_paths is not None:
+                    errors.append(
+                        f"{a_prefix}.extract_paths: must be null for archive_type 'binary'"
+                    )
+            elif archive_type in ("zip", "tar.xz"):
+                if not isinstance(extract_paths, dict):
+                    errors.append(
+                        f"{a_prefix}.extract_paths: must be a mapping for archive_type {archive_type!r}"
+                    )
+                else:
+                    if set(extract_paths.keys()) != set(expected_bins):
+                        errors.append(
+                            f"{a_prefix}.extract_paths: keys must match binaries {list(expected_bins)}"
+                        )
+                    for bin_name, member_path in extract_paths.items():
+                        if not _is_non_empty_str(member_path):
+                            errors.append(
+                                f"{a_prefix}.extract_paths.{bin_name}: must be a non-empty relative path"
+                            )
+                        elif member_path.startswith("/") or ".." in Path(member_path).parts:
+                            errors.append(
+                                f"{a_prefix}.extract_paths.{bin_name}: path must be relative without '..'"
+                            )
+
+            sha256 = asset.get("sha256")
+            if sha256 is None:
+                msg = f"{a_prefix}.sha256: unverified (null)"
+                if require_checksums:
+                    errors.append(f"{a_prefix}.sha256: required checksum is missing (null)")
+                else:
+                    warnings.append(msg)
+            elif not isinstance(sha256, str) or not SHA256_RE.match(sha256):
+                errors.append(
+                    f"{a_prefix}.sha256: must be a 64-character lowercase hex string or null (got {sha256!r})"
+                )
+
+    return errors, warnings
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Validate Downlow's central dependency manifest."
+    )
+    parser.add_argument(
+        "manifest",
+        nargs="?",
+        default="config/tool-versions.yml",
+        help="Path to tool-versions.yml (default: config/tool-versions.yml)",
+    )
+    parser.add_argument(
+        "--require-checksums",
+        action="store_true",
+        help="Fail if any asset sha256 is null (required for verified builds/releases).",
+    )
+    parser.add_argument(
+        "--check-requirements",
+        action="store_true",
+        help="Cross-check python_toolchain.packages against requirements-*.txt files.",
+    )
+    args = parser.parse_args(argv)
+
+    manifest_path = Path(args.manifest).resolve()
+    repo_root = manifest_path.parent.parent if args.check_requirements else None
+
+    try:
+        data = load_manifest(manifest_path)
+    except Exception as exc:
+        print(f"ERROR: Could not load manifest: {exc}", file=sys.stderr)
+        return 1
+
+    errors, warnings = validate_manifest_data(
+        data,
+        require_checksums=args.require_checksums,
+        repo_root=repo_root,
+    )
+
+    for warning in warnings:
+        print(f"WARNING: {warning}")
+
+    if errors:
+        print(f"Manifest validation FAILED ({len(errors)} error(s)):", file=sys.stderr)
+        for err in errors:
+            print(f"  - {err}", file=sys.stderr)
+        return 1
+
+    status = "strict (all checksums verified)" if args.require_checksums else "schema-valid"
+    print(f"Manifest validation PASSED ({status}): {args.manifest}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

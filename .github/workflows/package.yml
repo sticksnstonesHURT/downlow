@@ -37,7 +37,7 @@ jobs:
           - label: Windows x64
             os: windows-2025
             arch: x64
-            artifact: yt-windows-x64.tar.gz
+            artifact: downlow-windows-x64.zip
             ytdlp_asset: yt-dlp.exe
             ffmpeg_asset: ffmpeg-N-129634-g20ecb7c5bf-win64-gpl.zip
             ffmpeg_dir: ffmpeg-N-129634-g20ecb7c5bf-win64-gpl
@@ -45,7 +45,7 @@ jobs:
           - label: Windows ARM64
             os: windows-11-arm
             arch: arm64
-            artifact: yt-windows-arm64.tar.gz
+            artifact: downlow-windows-arm64.zip
             ytdlp_asset: yt-dlp_arm64.exe
             ffmpeg_asset: ffmpeg-N-129634-g20ecb7c5bf-winarm64-gpl.zip
             ffmpeg_dir: ffmpeg-N-129634-g20ecb7c5bf-winarm64-gpl
@@ -53,7 +53,7 @@ jobs:
           - label: Linux x64
             os: ubuntu-24.04
             arch: x64
-            artifact: yt-linux-x64.tar.gz
+            artifact: downlow-linux-x64.tar.gz
             ytdlp_asset: yt-dlp_linux
             ffmpeg_asset: ffmpeg-N-129634-g20ecb7c5bf-linux64-gpl.tar.xz
             ffmpeg_dir: ffmpeg-N-129634-g20ecb7c5bf-linux64-gpl
@@ -61,7 +61,7 @@ jobs:
           - label: Linux ARM64
             os: ubuntu-24.04-arm
             arch: arm64
-            artifact: yt-linux-arm64.tar.gz
+            artifact: downlow-linux-arm64.tar.gz
             ytdlp_asset: yt-dlp_linux_aarch64
             ffmpeg_asset: ffmpeg-N-129634-g20ecb7c5bf-linuxarm64-gpl.tar.xz
             ffmpeg_dir: ffmpeg-N-129634-g20ecb7c5bf-linuxarm64-gpl
@@ -137,9 +137,15 @@ jobs:
       - name: Validate packaged artifact
         run: python scripts/validate_package.py dist/yt
 
-      - name: Archive packaged bundle
+      - name: Archive packaged bundle (Linux)
+        if: runner.os == 'Linux'
         shell: bash
         run: tar -czf "${{ matrix.artifact }}" -C dist yt
+
+      - name: Archive packaged bundle (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Compress-Archive -Path dist\yt -DestinationPath "${{ matrix.artifact }}" -Force
 
       - name: Upload packaged artifact
         uses: actions/upload-artifact@v7

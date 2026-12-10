@@ -1,0 +1,140 @@
+schema_version: 1
+
+project:
+  name: Downlow
+  cli_command: yt
+  supported_targets:
+    - windows-x64
+    - windows-arm64
+    - linux-x64
+    - linux-arm64
+  release_archives:
+    windows-x64: downlow-windows-x64.zip
+    windows-arm64: downlow-windows-arm64.zip
+    linux-x64: downlow-linux-x64.tar.gz
+    linux-arm64: downlow-linux-arm64.tar.gz
+
+python_toolchain:
+  python_version: "3.12"
+  requirements_files:
+    build: requirements-build.txt
+    dev: requirements-dev.txt
+  packages:
+    pyinstaller: "6.22.3"
+    pytest: "9.2.0"
+    pyyaml: "6.0.4"
+
+tools:
+  yt-dlp:
+    version: "2026.12.06"
+    release_tag: "2026.12.06"
+    upstream_repo: yt-dlp/yt-dlp
+    release_url: https://github.com/yt-dlp/yt-dlp/releases/tag/2026.12.06
+    binaries:
+      - yt-dlp
+    assets:
+      windows-x64:
+        filename: yt-dlp.exe
+        url: https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/yt-dlp.exe
+        archive_type: binary
+        extract_paths: null
+        sha256: null
+      windows-arm64:
+        filename: yt-dlp_arm64.exe
+        url: https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/yt-dlp_arm64.exe
+        archive_type: binary
+        extract_paths: null
+        sha256: null
+      linux-x64:
+        filename: yt-dlp_linux
+        url: https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/yt-dlp_linux
+        archive_type: binary
+        extract_paths: null
+        sha256: null
+      linux-arm64:
+        filename: yt-dlp_linux_aarch64
+        url: https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/yt-dlp_linux_aarch64
+        archive_type: binary
+        extract_paths: null
+        sha256: null
+
+  ffmpeg:
+    version: "N-129634-g20ecb7c5bf"
+    release_tag: "autobuild-2026-12-06-21-58"
+    build_variant: gpl
+    upstream_repo: yt-dlp/FFmpeg-Builds
+    release_url: https://github.com/yt-dlp/FFmpeg-Builds/releases/tag/autobuild-2026-12-06-21-58
+    build_id: ffmpeg-N-129634-g20ecb7c5bf
+    binaries:
+      - ffmpeg
+      - ffprobe
+    assets:
+      windows-x64:
+        filename: ffmpeg-N-129634-g20ecb7c5bf-win64-gpl.zip
+        url: https://github.com/yt-dlp/FFmpeg-Builds/releases/download/autobuild-2026-12-06-21-58/ffmpeg-N-129634-g20ecb7c5bf-win64-gpl.zip
+        archive_type: zip
+        extract_paths:
+          ffmpeg: ffmpeg-N-129634-g20ecb7c5bf-win64-gpl/bin/ffmpeg.exe
+          ffprobe: ffmpeg-N-129634-g20ecb7c5bf-win64-gpl/bin/ffprobe.exe
+        sha256: null
+      windows-arm64:
+        filename: ffmpeg-N-129634-g20ecb7c5bf-winarm64-gpl.zip
+        url: https://github.com/yt-dlp/FFmpeg-Builds/releases/download/autobuild-2026-12-06-21-58/ffmpeg-N-129634-g20ecb7c5bf-winarm64-gpl.zip
+        archive_type: zip
+        extract_paths:
+          ffmpeg: ffmpeg-N-129634-g20ecb7c5bf-winarm64-gpl/bin/ffmpeg.exe
+          ffprobe: ffmpeg-N-129634-g20ecb7c5bf-winarm64-gpl/bin/ffprobe.exe
+        sha256: null
+      linux-x64:
+        filename: ffmpeg-N-129634-g20ecb7c5bf-linux64-gpl.tar.xz
+        url: https://github.com/yt-dlp/FFmpeg-Builds/releases/download/autobuild-2026-12-06-21-58/ffmpeg-N-129634-g20ecb7c5bf-linux64-gpl.tar.xz
+        archive_type: tar.xz
+        extract_paths:
+          ffmpeg: ffmpeg-N-129634-g20ecb7c5bf-linux64-gpl/bin/ffmpeg
+          ffprobe: ffmpeg-N-129634-g20ecb7c5bf-linux64-gpl/bin/ffprobe
+        sha256: null
+      linux-arm64:
+        filename: ffmpeg-N-129634-g20ecb7c5bf-linuxarm64-gpl.tar.xz
+        url: https://github.com/yt-dlp/FFmpeg-Builds/releases/download/autobuild-2026-12-06-21-58/ffmpeg-N-129634-g20ecb7c5bf-linuxarm64-gpl.tar.xz
+        archive_type: tar.xz
+        extract_paths:
+          ffmpeg: ffmpeg-N-129634-g20ecb7c5bf-linuxarm64-gpl/bin/ffmpeg
+          ffprobe: ffmpeg-N-129634-g20ecb7c5bf-linuxarm64-gpl/bin/ffprobe
+        sha256: null
+
+  deno:
+    version: "2.9.8"
+    release_tag: "v2.9.8"
+    upstream_repo: denoland/deno
+    release_url: https://github.com/denoland/deno/releases/tag/v2.9.8
+    binaries:
+      - deno
+    assets:
+      windows-x64:
+        filename: deno-x86_64-pc-windows-msvc.zip
+        url: https://github.com/denoland/deno/releases/download/v2.9.8/deno-x86_64-pc-windows-msvc.zip
+        archive_type: zip
+        extract_paths:
+          deno: deno.exe
+        sha256: null
+      windows-arm64:
+        filename: deno-aarch64-pc-windows-msvc.zip
+        url: https://github.com/denoland/deno/releases/download/v2.9.8/deno-aarch64-pc-windows-msvc.zip
+        archive_type: zip
+        extract_paths:
+          deno: deno.exe
+        sha256: null
+      linux-x64:
+        filename: deno-x86_64-unknown-linux-gnu.zip
+        url: https://github.com/denoland/deno/releases/download/v2.9.8/deno-x86_64-unknown-linux-gnu.zip
+        archive_type: zip
+        extract_paths:
+          deno: deno
+        sha256: null
+      linux-arm64:
+        filename: deno-aarch64-unknown-linux-gnu.zip
+        url: https://github.com/denoland/deno/releases/download/v2.9.8/deno-aarch64-unknown-linux-gnu.zip
+        archive_type: zip
+        extract_paths:
+          deno: deno
+        sha256: null

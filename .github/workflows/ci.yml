@@ -11,8 +11,31 @@ permissions:
   contents: read
 
 jobs:
+  validate-manifest:
+    name: Validate dependency manifest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: "requirements-dev.txt"
+
+      - name: Install development dependencies
+        run: python -m pip install -r requirements-dev.txt
+
+      - name: Validate dependency manifest
+        run: python scripts/validate_manifest.py --check-requirements
+
   test:
     name: Test (${{ matrix.label }})
+    needs: validate-manifest
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
