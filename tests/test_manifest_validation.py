@@ -33,13 +33,15 @@ def test_repo_manifest_passes_schema_and_requirements_check():
         repo_root=REPO_ROOT,
     )
     assert errors == []
-    # Batch 1 keeps checksums explicitly null (unverified) until Batch 2 populates them
-    assert len(warnings) == 12
+    # Either all 12 checksums are populated (0 warnings) or unverified (12 warnings)
+    assert len(warnings) in (0, 12)
 
 
-def test_repo_manifest_fails_strict_checksum_mode_while_unverified():
-    data = vm.load_manifest(MANIFEST_PATH)
-    errors, _ = vm.validate_manifest_data(data, require_checksums=True)
+def test_unverified_manifest_fails_strict_checksum_mode(valid_manifest_data):
+    for tool in valid_manifest_data["tools"].values():
+        for asset in tool["assets"].values():
+            asset["sha256"] = None
+    errors, _ = vm.validate_manifest_data(valid_manifest_data, require_checksums=True)
     assert len(errors) == 12
     assert all("required checksum is missing" in err for err in errors)
 
@@ -94,6 +96,58 @@ def test_missing_ffprobe_in_ffmpeg_binaries_fails(valid_manifest_data):
     valid_manifest_data["tools"]["ffmpeg"]["binaries"] = ["ffmpeg"]
     errors, _ = vm.validate_manifest_data(valid_manifest_data)
     assert any("tools.ffmpeg.binaries" in e for e in errors)
+
+
+def test_missing_checksum_source_url_and_asset_checksum_url_fails(valid_manifest_data):
+    valid_manifest_data["tools"]["deno"]["assets"]["linux-x64"].pop("checksum_url", None)
+    errors, _ = vm.validate_manifest_data(valid_manifest_data)
+    assert any("tools.deno.assets.linux-x64.checksum_url" in e for e in errors)
+
+
+# ---------- GPG Verification Config Validation ----------
+def test_missing_gpg_verification_when_signature_url_set_fails(valid_manifest_data):
+    valid_manifest_data["tools"]["yt-dlp"].pop("gpg_verification", None)
+    errors, _ = vm.validate_manifest_data(valid_manifest_data)
+    assert any("tools.yt-dlp.gpg_verification" in e for e in errors)
+
+
+def test_gpg_verification_non_https_public_key_url_fails(valid_manifest_data):
+    valid_manifest_data["tools"]["yt-dlp"]["gpg_verification"]["public_key_url"] = (
+        "http://github.com/yt-dlp/yt-dlp/raw/master/public.key"
+    )
+    errors, _ = vm.validate_manifest_data(valid_manifest_data)
+    assert any("tools.yt-dlp.gpg_verification.public_key_url" in e for e in errors)
+
+
+@pytest.mark.parametrize(
+    "bad_fpr",
+    [
+        None,
+        "",
+        "AC0CBBE6",
+        "ac0cbbe6848d6a873464af4e57cf65933b5a7581",  # lowercase not normalized
+        "AC0C BBE6 848D 6A87 3464 AF4E 57CF 6593 3B5A 7581",  # spaces not normalized
+        "Z" * 40,
+        12345,
+    ],
+)
+def test_gpg_verification_invalid_or_unnormalized_fingerprint_fails(valid_manifest_data, bad_fpr):
+    valid_manifest_data["tools"]["yt-dlp"]["gpg_verification"]["fingerprint"] = bad_fpr
+    errors, _ = vm.validate_manifest_data(valid_manifest_data)
+    assert any("tools.yt-dlp.gpg_verification.fingerprint" in e for e in errors)
+
+
+def test_gpg_verification_enabled_without_signature_source_url_fails(valid_manifest_data):
+    valid_manifest_data["tools"]["yt-dlp"].pop("signature_source_url", None)
+    errors, _ = vm.validate_manifest_data(valid_manifest_data)
+    assert any("tools.yt-dlp.signature_source_url" in e for e in errors)
+
+
+def test_normalize_gpg_fingerprint():
+    raw = "ac0c bbe6 848d 6a87 3464 af4e 57cf 6593 3b5a 7581"
+    assert vm.normalize_gpg_fingerprint(raw) == "AC0CBBE6848D6A873464AF4E57CF65933B5A7581"
+    with pytest.raises(ValueError):
+        vm.normalize_gpg_fingerprint("not-a-fingerprint")
 
 
 # ---------- Unsupported Platforms & Extra Entries ----------
@@ -195,3 +249,28 @@ def test_missing_or_unpinned_requirements_pin_is_caught(valid_manifest_data, tmp
         "python_toolchain.packages.pyyaml" in e and "missing pinned requirement" in e
         for e in errors
     )
+
+
+# ---------- Manifest Query & VERSIONS.txt Helpers ----------
+def test_get_release_archive_and_target_assets(valid_manifest_data):
+    assert vm.get_release_archive(valid_manifest_data, "windows-x64") == "downlow-windows-x64.zip"
+    assert vm.get_release_archive(valid_manifest_data, "linux-arm64") == "downlow-linux-arm64.tar.gz"
+    with pytest.raises(ValueError):
+        vm.get_release_archive(valid_manifest_data, "macos-arm64")
+
+    assets = vm.get_target_assets(valid_manifest_data, "linux-x64")
+    assert set(assets.keys()) == {"yt-dlp", "ffmpeg", "deno"}
+    assert assets["ffmpeg"]["binaries"] == ["ffmpeg", "ffprobe"]
+
+
+def test_render_versions_txt_uses_downlow_and_manifest_fields(valid_manifest_data):
+    filled = _fill_valid_checksums(valid_manifest_data)
+    text = vm.render_versions_txt(filled, target="linux-x64", release_version="v1.0.0")
+    assert "Downlow: v1.0.0" in text
+    assert "yt-cli:" not in text
+    assert "target: linux-x64" in text
+    assert "yt-dlp: 2026.12.06" in text
+    assert "ffmpeg: N-129634-g20ecb7c5bf" in text
+    assert "ffprobe: N-129634-g20ecb7c5bf" in text
+    assert "deno: 2.9.8" in text
+    assert f"sha256: {'a' * 64}" in text

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate Downlow's central dependency manifest (config/tool-versions.yml)."""
+"""Validate and query Downlow's central dependency manifest (config/tool-versions.yml)."""
 from __future__ import annotations
 
 import argparse
@@ -36,6 +36,7 @@ REQUIRED_PYTHON_PACKAGES: tuple[str, ...] = ("pyinstaller", "pytest", "pyyaml")
 ALLOWED_ARCHIVE_TYPES: frozenset[str] = frozenset({"binary", "zip", "tar.xz"})
 
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+GPG_FINGERPRINT_RE = re.compile(r"^[0-9A-F]{40}$")
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 PYTHON_VERSION_RE = re.compile(r"^\d+\.\d+(?:\.\d+)?$")
 PIP_VERSION_RE = re.compile(r"^\d+(?:\.\d+)+(?:[a-zA-Z0-9._-]*)?$")
@@ -59,6 +60,18 @@ FLOATING_URL_MARKERS: tuple[str, ...] = (
 
 def _is_non_empty_str(value: Any) -> bool:
     return isinstance(value, str) and bool(value.strip())
+
+
+def normalize_gpg_fingerprint(value: Any) -> str:
+    """Normalize a 40-hex GPG key fingerprint to uppercase compact form."""
+    if not isinstance(value, str):
+        raise ValueError(f"GPG fingerprint must be a 40-character hex string (got {value!r})")
+    normalized = "".join(value.split()).upper()
+    if not GPG_FINGERPRINT_RE.match(normalized):
+        raise ValueError(
+            f"GPG fingerprint must be exactly 40 hexadecimal characters (got {value!r})"
+        )
+    return normalized
 
 
 def _validate_https_url(
@@ -103,6 +116,64 @@ def load_manifest(path: Path) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise ValueError("Manifest root must be a YAML mapping")
     return data
+
+
+def get_release_archive(data: dict[str, Any], target: str) -> str:
+    """Return the manifest's expected final release archive name for target."""
+    if target not in SUPPORTED_TARGETS:
+        raise ValueError(f"Unsupported target: {target!r}")
+    archives = data.get("project", {}).get("release_archives", {})
+    archive = archives.get(target)
+    if not _is_non_empty_str(archive):
+        raise ValueError(f"Missing release_archives entry for target {target!r}")
+    return archive
+
+
+def get_target_assets(data: dict[str, Any], target: str) -> dict[str, dict[str, Any]]:
+    """Return per-tool metadata and asset entry for a specific target platform."""
+    if target not in SUPPORTED_TARGETS:
+        raise ValueError(f"Unsupported target: {target!r}")
+    tools = data.get("tools", {})
+    result: dict[str, dict[str, Any]] = {}
+    for tool_name in REQUIRED_TOOLS:
+        tool = tools[tool_name]
+        result[tool_name] = {
+            "version": tool["version"],
+            "release_tag": tool["release_tag"],
+            "upstream_repo": tool["upstream_repo"],
+            "binaries": list(tool["binaries"]),
+            "asset": dict(tool["assets"][target]),
+        }
+    return result
+
+
+def render_versions_txt(
+    data: dict[str, Any],
+    *,
+    target: str,
+    release_version: str = "dev",
+) -> str:
+    """Generate VERSIONS.txt contents directly from the manifest for a target."""
+    project_name = data.get("project", {}).get("name", "Downlow")
+    target_assets = get_target_assets(data, target)
+
+    lines = [
+        f"{project_name}: {release_version}",
+        f"target: {target}",
+    ]
+    for tool_name, entry in target_assets.items():
+        asset = entry["asset"]
+        sha = asset.get("sha256") or "unverified"
+        if tool_name == "ffmpeg":
+            lines.append(
+                f"ffmpeg: {entry['version']} (tag: {entry['release_tag']}, asset: {asset['filename']}, sha256: {sha})"
+            )
+            lines.append(f"ffprobe: {entry['version']} (matching ffmpeg build)")
+        else:
+            lines.append(
+                f"{tool_name}: {entry['version']} (tag: {entry['release_tag']}, asset: {asset['filename']}, sha256: {sha})"
+            )
+    return "\n".join(lines) + "\n"
 
 
 def validate_manifest_data(
@@ -270,14 +341,67 @@ def validate_manifest_data(
 
         _validate_https_url(tool.get("release_url"), f"{prefix}.release_url", errors)
 
+        has_shared_checksum_source = False
         if "checksum_source_url" in tool and tool["checksum_source_url"] is not None:
+            has_shared_checksum_source = True
             _validate_https_url(
                 tool["checksum_source_url"], f"{prefix}.checksum_source_url", errors
             )
-        if "signature_source_url" in tool and tool["signature_source_url"] is not None:
+            if _is_non_empty_str(tool["checksum_source_url"]) and _is_non_empty_str(release_tag):
+                if f"/{release_tag}/" not in urlparse(tool["checksum_source_url"]).path:
+                    errors.append(
+                        f"{prefix}.checksum_source_url: URL must reference pinned release_tag {release_tag!r}"
+                    )
+
+        has_signature_source = (
+            "signature_source_url" in tool and tool["signature_source_url"] is not None
+        )
+        if has_signature_source:
             _validate_https_url(
                 tool["signature_source_url"], f"{prefix}.signature_source_url", errors
             )
+
+        gpg_cfg = tool.get("gpg_verification")
+        if has_signature_source and gpg_cfg is None:
+            errors.append(
+                f"{prefix}.gpg_verification: required when {prefix}.signature_source_url is set"
+            )
+        elif gpg_cfg is not None:
+            g_prefix = f"{prefix}.gpg_verification"
+            if not isinstance(gpg_cfg, dict):
+                errors.append(f"{g_prefix}: must be a mapping")
+            else:
+                enabled = gpg_cfg.get("enabled")
+                if not isinstance(enabled, bool):
+                    errors.append(f"{g_prefix}.enabled: must be a boolean (got {enabled!r})")
+                if enabled is True:
+                    if not has_signature_source:
+                        errors.append(
+                            f"{prefix}.signature_source_url: required when {g_prefix}.enabled is true"
+                        )
+                    _validate_https_url(
+                        gpg_cfg.get("public_key_url"),
+                        f"{g_prefix}.public_key_url",
+                        errors,
+                    )
+                    fpr = gpg_cfg.get("fingerprint")
+                    if not isinstance(fpr, str) or not GPG_FINGERPRINT_RE.match(fpr):
+                        errors.append(
+                            f"{g_prefix}.fingerprint: must be a normalized 40-character uppercase hex string (got {fpr!r})"
+                        )
+                else:
+                    if gpg_cfg.get("public_key_url") is not None:
+                        _validate_https_url(
+                            gpg_cfg.get("public_key_url"),
+                            f"{g_prefix}.public_key_url",
+                            errors,
+                        )
+                    if gpg_cfg.get("fingerprint") is not None:
+                        fpr = gpg_cfg.get("fingerprint")
+                        if not isinstance(fpr, str) or not GPG_FINGERPRINT_RE.match(fpr):
+                            errors.append(
+                                f"{g_prefix}.fingerprint: must be a normalized 40-character uppercase hex string (got {fpr!r})"
+                            )
 
         binaries = tool.get("binaries")
         if not isinstance(binaries, list) or tuple(binaries) != expected_bins:
@@ -319,8 +443,18 @@ def validate_manifest_data(
                         f"{a_prefix}.url: URL must reference pinned release_tag {release_tag!r}"
                     )
 
-            if "checksum_url" in asset and asset["checksum_url"] is not None:
-                _validate_https_url(asset["checksum_url"], f"{a_prefix}.checksum_url", errors)
+            checksum_url = asset.get("checksum_url")
+            if checksum_url is not None:
+                _validate_https_url(checksum_url, f"{a_prefix}.checksum_url", errors)
+                if _is_non_empty_str(checksum_url) and _is_non_empty_str(release_tag):
+                    if f"/{release_tag}/" not in urlparse(checksum_url).path:
+                        errors.append(
+                            f"{a_prefix}.checksum_url: URL must reference pinned release_tag {release_tag!r}"
+                        )
+            elif not has_shared_checksum_source:
+                errors.append(
+                    f"{a_prefix}.checksum_url: required when {prefix}.checksum_source_url is not set"
+                )
 
             archive_type = asset.get("archive_type")
             if archive_type not in ALLOWED_ARCHIVE_TYPES:
