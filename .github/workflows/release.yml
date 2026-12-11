@@ -30,18 +30,56 @@ jobs:
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
-          # Avoid rebuilding if a verified release with all expected assets already exists for this tag
-          if gh release view "$TAG" --repo "$REPO" --json assets --jq '.assets[].name' > existing_assets.txt 2>/dev/null; then
-            if grep -qx "downlow-windows-x64.zip" existing_assets.txt && \
-               grep -qx "downlow-windows-arm64.zip" existing_assets.txt && \
-               grep -qx "downlow-linux-x64.tar.gz" existing_assets.txt && \
-               grep -qx "downlow-linux-arm64.tar.gz" existing_assets.txt && \
-               grep -qx "checksums.sha256" existing_assets.txt; then
-              echo "already_published=true" >> "$GITHUB_OUTPUT"
-              echo "Release $TAG already has all verified artifacts; skipping rebuild."
-              exit 0
+          # Verify existing release assets against GitHub's immutable SHA-256 digests before skipping the build.
+          VERIFY_DIR="$(mktemp -d)"
+          trap 'rm -rf "$VERIFY_DIR"' EXIT
+
+          api_attempt=1
+          api_success=false
+
+          while [ "$api_attempt" -le 5 ]; do
+            if gh api "/repos/$REPO/releases/tags/$TAG" \
+              > "$VERIFY_DIR/release.json" 2>/dev/null; then
+              api_success=true
+              break
+            fi
+
+            if [ "$api_attempt" -lt 5 ]; then
+              sleep 2
+            fi
+            api_attempt=$((api_attempt + 1))
+          done
+
+          if [ "$api_success" = true ]; then
+            if jq -e '[.assets[].name] | index("checksums.sha256") != null' "$VERIFY_DIR/release.json" >/dev/null && \
+               gh release download "$TAG" --repo "$REPO" --pattern "checksums.sha256" --dir "$VERIFY_DIR" >/dev/null 2>&1; then
+
+              all_verified=true
+              for asset in \
+                "downlow-windows-x64.zip" \
+                "downlow-windows-arm64.zip" \
+                "downlow-linux-x64.tar.gz" \
+                "downlow-linux-arm64.tar.gz"; do
+
+                api_digest="$(jq -r --arg name "$asset" '.assets[] | select(.name == $name) | .digest // empty' "$VERIFY_DIR/release.json")"
+                api_hash="${api_digest#sha256:}"
+
+                if [[ ! "$api_hash" =~ ^[a-f0-9]{64}$ ]] || \
+                   ! grep -Fqx "${api_hash}  ${asset}" "$VERIFY_DIR/checksums.sha256"; then
+                  all_verified=false
+                  break
+                fi
+              done
+
+              if [ "$all_verified" = true ]; then
+                echo "already_published=true" >> "$GITHUB_OUTPUT"
+                echo "Release $TAG assets passed SHA-256 digest verification; skipping rebuild."
+                exit 0
+              fi
             fi
           fi
+
+          echo "Existing release assets are missing or failed verification; rebuilding."
           echo "already_published=false" >> "$GITHUB_OUTPUT"
 
   package:

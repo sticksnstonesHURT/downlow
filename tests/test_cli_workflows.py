@@ -30,8 +30,10 @@ def test_update_flag_invokes_yt_dlp_and_handles_oserror(fake_tools, monkeypatch)
     mock_run = MagicMock(return_value=MagicMock(returncode=0))
     monkeypatch.setattr(yt.subprocess, "run", mock_run)
     assert yt.main() == 0
-    mock_run.assert_called_once_with([fake_tools["yt-dlp"], "-U"])
-
+    mock_run.assert_called_once_with(
+        [fake_tools["yt-dlp"], "-U"],
+        timeout=120,
+    )
     monkeypatch.setattr(yt.subprocess, "run", MagicMock(side_effect=OSError("exec failed")))
     assert yt.main() == 1
 

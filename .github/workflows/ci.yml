@@ -10,6 +10,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   validate-manifest:
     name: Validate dependency manifest
@@ -28,7 +32,7 @@ jobs:
           cache-dependency-path: "requirements-dev.txt"
 
       - name: Install development dependencies
-        run: python -m pip install -r requirements-dev.txt
+        run: python -m pip install --retries 5 --timeout 30 -r requirements-dev.txt
 
       - name: Validate dependency manifest
         run: python scripts/validate_manifest.py --check-requirements
@@ -87,7 +91,7 @@ jobs:
           "
 
       - name: Install development dependencies
-        run: python -m pip install -r requirements-dev.txt
+        run: python -m pip install --retries 5 --timeout 30 -r requirements-dev.txt
 
       - name: Run pytest suite
         run: python -m pytest -v

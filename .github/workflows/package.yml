@@ -36,7 +36,7 @@ jobs:
           cache-dependency-path: "requirements-dev.txt"
 
       - name: Install development dependencies
-        run: python -m pip install -r requirements-dev.txt
+        run: python -m pip install --retries 5 --timeout 30 -r requirements-dev.txt
 
       - name: Validate manifest and require verified checksums
         run: python scripts/validate_manifest.py --check-requirements --require-checksums
@@ -82,7 +82,7 @@ jobs:
             requirements-build.txt
 
       - name: Install test and build dependencies
-        run: python -m pip install -r requirements-dev.txt -r requirements-build.txt
+        run: python -m pip install --retries 5 --timeout 30 -r requirements-dev.txt -r requirements-build.txt
 
       - name: Run pytest suite
         run: python -m pytest -v
