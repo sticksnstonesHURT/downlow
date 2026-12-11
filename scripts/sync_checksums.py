@@ -11,7 +11,6 @@ import subprocess
 import sys
 import tempfile
 import urllib.request
-import socket
 import time
 import urllib.error
 from pathlib import Path

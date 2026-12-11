@@ -621,28 +621,6 @@ def test_tar_extraction_rejects_traversal_member(tmp_path):
         )
 
 
-def test_tar_extraction_rejects_traversal_member(tmp_path):
-    archive_path = tmp_path / "traversal.tar.xz"
-    archive_buffer = io.BytesIO()
-
-    with tarfile.open(fileobj=archive_buffer, mode="w:xz") as tf:
-        content = b"malicious binary"
-        info = tarfile.TarInfo("../../usr/bin/yt")
-        info.size = len(content)
-        tf.addfile(info, io.BytesIO(content))
-
-    archive_path.write_bytes(archive_buffer.getvalue())
-
-    with pytest.raises(ft.ToolFetchError, match="Unsafe archive member path"):
-        ft.extract_verified_asset(
-            archive_path,
-            archive_type="tar.xz",
-            extract_paths={"yt": "usr/bin/yt"},
-            binaries=["yt"],
-            output_dir=tmp_path / "output",
-            target="linux-arm64",
-        )
-
 
 def test_tar_extraction_rejects_duplicate_normalized_paths(tmp_path):
     archive_path = tmp_path / "duplicate.tar.xz"

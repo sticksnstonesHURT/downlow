@@ -91,7 +91,7 @@ jobs:
         id: manifest
         shell: bash
         run: |
-          ARCHIVE_NAME="$(python scripts/fetch_tools.py --target "${{ matrix.target }}" --print-archive-name)"
+          ARCHIVE_NAME="$(python scripts/fetch_tools.py --target "${{ matrix.target }}" --print-archive-name | tr -d '\r')"
           echo "archive=${ARCHIVE_NAME}" >> "$GITHUB_OUTPUT"
 
       - name: Build standalone executable with PyInstaller (--onedir)
