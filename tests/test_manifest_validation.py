@@ -2,6 +2,7 @@ import copy
 from pathlib import Path
 
 import pytest
+import yaml
 
 from scripts import validate_manifest as vm
 
@@ -33,7 +34,6 @@ def test_repo_manifest_passes_schema_and_requirements_check():
         repo_root=REPO_ROOT,
     )
     assert errors == []
-    # Either all 12 checksums are populated (0 warnings) or unverified (12 warnings)
     assert len(warnings) in (0, 12)
 
 
@@ -227,31 +227,178 @@ def test_path_traversal_in_extract_paths_fails(valid_manifest_data):
     assert any("extract_paths.deno" in e for e in errors)
 
 
-def test_requirements_pin_mismatch_is_caught(valid_manifest_data, tmp_path):
-    (tmp_path / "requirements-build.txt").write_text("pyinstaller==6.0.0\n", encoding="utf-8")
-    (tmp_path / "requirements-dev.txt").write_text("pytest==9.2.0\nPyYAML==6.0.4\n", encoding="utf-8")
+# ---------- Authoritative Requirements Files Validation ----------
+def test_python_toolchain_packages_in_manifest_is_rejected(valid_manifest_data):
+    valid_manifest_data["python_toolchain"]["packages"] = {"pytest": "9.2.0"}
+    errors, _ = vm.validate_manifest_data(valid_manifest_data)
+    assert any("python_toolchain.packages" in e for e in errors)
+
+
+def test_requirements_valid_with_comments_and_inline_comments(valid_manifest_data, tmp_path):
+    (tmp_path / "requirements-build.txt").write_text(
+        "# Build tools\n\npyinstaller==6.22.3  # PyInstaller bundler\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "requirements-dev.txt").write_text(
+        "pytest==9.2.0\nPyYAML==6.0.4 # YAML parser\n",
+        encoding="utf-8",
+    )
     errors, _ = vm.validate_manifest_data(valid_manifest_data, repo_root=tmp_path)
-    assert any("python_toolchain.packages.pyinstaller" in e for e in errors)
+    assert errors == []
 
 
 @pytest.mark.parametrize(
-    "dev_reqs",
+    "bad_line",
     [
-        "pytest==9.2.0\n",
-        "pytest==9.2.0\nPyYAML\n",
+        "PyYAML",
+        "PyYAML>=6.0.4",
+        "PyYAML~=6.0.4",
+        "PyYAML == 6.0.4",
+        "-r other.txt",
+        "--index-url https://pypi.org/simple",
+        "PyYAML @ https://example.com/pyyaml.whl",
     ],
 )
-def test_missing_or_unpinned_requirements_pin_is_caught(valid_manifest_data, tmp_path, dev_reqs):
+def test_requirements_rejects_non_strict_pin_lines(valid_manifest_data, tmp_path, bad_line):
     (tmp_path / "requirements-build.txt").write_text("pyinstaller==6.22.3\n", encoding="utf-8")
-    (tmp_path / "requirements-dev.txt").write_text(dev_reqs, encoding="utf-8")
+    (tmp_path / "requirements-dev.txt").write_text(
+        f"pytest==9.2.0\n{bad_line}\n",
+        encoding="utf-8",
+    )
+    errors, _ = vm.validate_manifest_data(valid_manifest_data, repo_root=tmp_path)
+    assert any("strict 'package==version'" in e for e in errors)
+
+
+@pytest.mark.parametrize(
+    "bad_version_line",
+    [
+        "PyYAML==6.0.*",
+        "PyYAML===6.0.4",
+        "PyYAML==6.0.4-notpep440",
+        "PyYAML==6.0.4#no-leading-space",
+        "PyYAML==latest",
+    ],
+)
+def test_requirements_rejects_invalid_pep440_versions(valid_manifest_data, tmp_path, bad_version_line):
+    (tmp_path / "requirements-build.txt").write_text("pyinstaller==6.22.3\n", encoding="utf-8")
+    (tmp_path / "requirements-dev.txt").write_text(
+        f"pytest==9.2.0\n{bad_version_line}\n",
+        encoding="utf-8",
+    )
+    errors, _ = vm.validate_manifest_data(valid_manifest_data, repo_root=tmp_path)
+    assert any("invalid PEP 440 version" in e for e in errors)
+
+
+def test_requirements_rejects_environment_markers(valid_manifest_data, tmp_path):
+    (tmp_path / "requirements-build.txt").write_text("pyinstaller==6.22.3\n", encoding="utf-8")
+    (tmp_path / "requirements-dev.txt").write_text(
+        "pytest==9.2.0\nPyYAML==6.0.4 ; sys_platform == 'linux'\n",
+        encoding="utf-8",
+    )
+    errors, _ = vm.validate_manifest_data(valid_manifest_data, repo_root=tmp_path)
+    assert any("environment markers" in e for e in errors)
+
+
+def test_requirements_rejects_identical_and_conflicting_normalized_duplicates(
+    valid_manifest_data, tmp_path
+):
+    (tmp_path / "requirements-build.txt").write_text(
+        "pyinstaller==6.22.3\nFoo_Bar==1.0.0\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "requirements-dev.txt").write_text(
+        "pytest==9.2.0\nPyYAML==6.0.4\npyyaml==6.0.4\nfoo-bar==1.0.0\n",
+        encoding="utf-8",
+    )
+    errors, _ = vm.validate_manifest_data(valid_manifest_data, repo_root=tmp_path)
+    assert any("duplicate requirement for package 'pyyaml'" in e for e in errors)
+    assert any("duplicate requirement for package 'foo-bar'" in e for e in errors)
+
+
+def test_requirements_missing_required_package_is_caught(valid_manifest_data, tmp_path):
+    (tmp_path / "requirements-build.txt").write_text("pyinstaller==6.22.3\n", encoding="utf-8")
+    (tmp_path / "requirements-dev.txt").write_text("pytest==9.2.0\n", encoding="utf-8")
+    errors, _ = vm.validate_manifest_data(valid_manifest_data, repo_root=tmp_path)
+    assert any("missing required pinned package 'pyyaml'" in e for e in errors)
+
+
+@pytest.mark.parametrize(
+    "bad_req_path",
+    [
+        "/etc/passwd",
+        "C:\\requirements.txt",
+        "../outside.txt",
+        "sub/../../outside.txt",
+    ],
+)
+def test_requirements_files_rejects_absolute_and_traversal_paths(valid_manifest_data, bad_req_path):
+    valid_manifest_data["python_toolchain"]["requirements_files"]["build"] = bad_req_path
+    errors, _ = vm.validate_manifest_data(valid_manifest_data)
+    assert any("python_toolchain.requirements_files.build" in e for e in errors)
+
+
+def test_requirements_files_rejects_symlink_escaping_repo_root(valid_manifest_data, tmp_path):
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir()
+    outside = tmp_path / "outside.txt"
+    outside.write_text("pyinstaller==6.22.3\n", encoding="utf-8")
+    (repo_dir / "requirements-dev.txt").write_text(
+        "pytest==9.2.0\nPyYAML==6.0.4\n", encoding="utf-8"
+    )
+    escape_link = repo_dir / "escape.txt"
+    escape_link.symlink_to(outside)
+
+    valid_manifest_data["python_toolchain"]["requirements_files"]["build"] = "escape.txt"
+    errors, _ = vm.validate_manifest_data(valid_manifest_data, repo_root=repo_dir)
+    assert any("escapes repository root" in e for e in errors)
+
+
+def test_requirements_file_unicode_decode_error_reported_as_validation_error(
+    valid_manifest_data, tmp_path
+):
+    (tmp_path / "requirements-build.txt").write_text("pyinstaller==6.22.3\n", encoding="utf-8")
+    (tmp_path / "requirements-dev.txt").write_bytes(b"\xff\xfe\x00invalid-utf8")
+
     errors, _ = vm.validate_manifest_data(valid_manifest_data, repo_root=tmp_path)
     assert any(
-        "python_toolchain.packages.pyyaml" in e and "missing pinned requirement" in e
-        for e in errors
+        "requirements-dev.txt: could not read requirements file" in e for e in errors
     )
 
 
-# ---------- Manifest Query & VERSIONS.txt Helpers ----------
+def test_requirements_file_oserror_reported_as_validation_error(
+    valid_manifest_data, tmp_path, monkeypatch
+):
+    (tmp_path / "requirements-build.txt").write_text("pyinstaller==6.22.3\n", encoding="utf-8")
+    dev_file = tmp_path / "requirements-dev.txt"
+    dev_file.write_text("pytest==9.2.0\nPyYAML==6.0.4\n", encoding="utf-8")
+
+    real_read_text = Path.read_text
+
+    def fail_dev_read(self, *args, **kwargs):
+        if self.resolve() == dev_file.resolve():
+            raise PermissionError("permission denied")
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", fail_dev_read)
+
+    errors, _ = vm.validate_manifest_data(valid_manifest_data, repo_root=tmp_path)
+    assert any(
+        "requirements-dev.txt: could not read requirements file" in e for e in errors
+    )
+
+
+# ---------- Manifest Query, Serialization & VERSIONS.txt Helpers ----------
+def test_normalize_package_name():
+    assert vm.normalize_package_name("PyYAML") == "pyyaml"
+    assert vm.normalize_package_name("Foo_Bar.Baz--Qux") == "foo-bar-baz-qux"
+
+
+def test_dump_manifest_yaml_round_trips_cleanly(valid_manifest_data):
+    dumped = vm.dump_manifest_yaml(valid_manifest_data)
+    reloaded = yaml.safe_load(dumped)
+    assert reloaded == valid_manifest_data
+
+
 def test_get_release_archive_and_target_assets(valid_manifest_data):
     assert vm.get_release_archive(valid_manifest_data, "windows-x64") == "downlow-windows-x64.zip"
     assert vm.get_release_archive(valid_manifest_data, "linux-arm64") == "downlow-linux-arm64.tar.gz"
@@ -274,3 +421,36 @@ def test_render_versions_txt_uses_downlow_and_manifest_fields(valid_manifest_dat
     assert "ffprobe: N-129634-g20ecb7c5bf" in text
     assert "deno: 2.9.8" in text
     assert f"sha256: {'a' * 64}" in text
+
+
+def test_requirements_rejects_conflicting_normalized_duplicates_across_files(
+    valid_manifest_data, tmp_path
+):
+    (tmp_path / "requirements-build.txt").write_text(
+        "pyinstaller==6.22.3\nFoo_Bar==1.0.0\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "requirements-dev.txt").write_text(
+        "pytest==9.2.0\nPyYAML==6.0.4\nfoo-bar==2.0.0\n",
+        encoding="utf-8",
+    )
+    errors, _ = vm.validate_manifest_data(valid_manifest_data, repo_root=tmp_path)
+    assert any(
+        "duplicate requirement for package 'foo-bar'" in e
+        and "requirements-build.txt:2" in e
+        and "'1.0.0'" in e
+        for e in errors
+    )
+
+
+def test_requirements_fails_clearly_when_packaging_unavailable(
+    valid_manifest_data, tmp_path, monkeypatch
+):
+    (tmp_path / "requirements-build.txt").write_text("pyinstaller==6.22.3\n", encoding="utf-8")
+    (tmp_path / "requirements-dev.txt").write_text(
+        "pytest==9.2.0\nPyYAML==6.0.4\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(vm, "PackagingVersion", None)
+
+    errors, _ = vm.validate_manifest_data(valid_manifest_data, repo_root=tmp_path)
+    assert any("requires 'packaging.version.Version'" in e for e in errors)

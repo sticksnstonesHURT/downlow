@@ -5,11 +5,17 @@ from __future__ import annotations
 import argparse
 import re
 import sys
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 from urllib.parse import urlparse
 
 import yaml
+
+try:
+    from packaging.version import InvalidVersion, Version as PackagingVersion
+except ImportError:  # pragma: no cover - fallback when packaging is not installed
+    InvalidVersion = ValueError  # type: ignore[assignment]
+    PackagingVersion = None  # type: ignore[assignment]
 
 SUPPORTED_TARGETS: tuple[str, ...] = (
     "windows-x64",
@@ -39,7 +45,12 @@ SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 GPG_FINGERPRINT_RE = re.compile(r"^[0-9A-F]{40}$")
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 PYTHON_VERSION_RE = re.compile(r"^\d+\.\d+(?:\.\d+)?$")
-PIP_VERSION_RE = re.compile(r"^\d+(?:\.\d+)+(?:[a-zA-Z0-9._-]*)?$")
+STRICT_REQUIREMENT_RE = re.compile(
+    r"^([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)==(\S+)$"
+)
+INLINE_COMMENT_RE = re.compile(r"\s+#.*$")
+PEP503_SEP_RE = re.compile(r"[-_.]+")
+
 TOOL_VERSION_PATTERNS: dict[str, re.Pattern[str]] = {
     "yt-dlp": re.compile(r"^\d{4}\.\d{2}\.\d{2}(?:\.\d+)?$"),
     "ffmpeg": re.compile(r"^(?:N-\d+-g[0-9a-f]{7,}|\d+\.\d+(?:\.\d+)?)$"),
@@ -62,6 +73,11 @@ def _is_non_empty_str(value: Any) -> bool:
     return isinstance(value, str) and bool(value.strip())
 
 
+def normalize_package_name(name: str) -> str:
+    """Normalize a Python package name per PEP 503."""
+    return PEP503_SEP_RE.sub("-", name).lower()
+
+
 def normalize_gpg_fingerprint(value: Any) -> str:
     """Normalize a 40-hex GPG key fingerprint to uppercase compact form."""
     if not isinstance(value, str):
@@ -72,6 +88,11 @@ def normalize_gpg_fingerprint(value: Any) -> str:
             f"GPG fingerprint must be exactly 40 hexadecimal characters (got {value!r})"
         )
     return normalized
+
+
+def dump_manifest_yaml(data: dict[str, Any]) -> str:
+    """Serialize manifest data with consistent YAML formatting."""
+    return yaml.safe_dump(data, sort_keys=False, width=120)
 
 
 def _validate_https_url(
@@ -96,16 +117,105 @@ def _validate_https_url(
                 return
 
 
-def _parse_pinned_requirements(req_path: Path) -> dict[str, str]:
-    pins: dict[str, str] = {}
-    for raw_line in req_path.read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#"):
+def _validate_repo_relative_path(raw_path: Any, field: str, errors: list[str]) -> str | None:
+    """Validate that a manifest path is a safe relative path within the repository."""
+    if not _is_non_empty_str(raw_path):
+        errors.append(f"{field}: must be a non-empty relative path")
+        return None
+
+    norm = raw_path.replace("\\", "/")
+    win_path = PureWindowsPath(raw_path)
+    if (
+        norm.startswith("/")
+        or raw_path.startswith("\\")
+        or win_path.is_absolute()
+        or bool(win_path.drive)
+    ):
+        errors.append(f"{field}: absolute paths are not allowed ({raw_path!r})")
+        return None
+
+    parts = Path(norm).parts
+    if not parts or any(part == ".." for part in parts):
+        errors.append(f"{field}: path must not escape the repository ({raw_path!r})")
+        return None
+
+    return norm
+
+
+def _validate_requirements_file(
+    req_path: Path,
+    rel_path: str,
+    seen_pins: dict[str, tuple[str, int, str]],
+    errors: list[str],
+) -> None:
+    """Validate every non-empty, non-comment line in a requirements file.
+
+    Policy:
+    - Blank lines and full-line comments starting with '#' are ignored.
+    - Inline comments preceded by whitespace (' # ...') are stripped per pip's
+      requirements file format before validating the specifier.
+    - Environment markers (';') are explicitly rejected.
+    - Every remaining line must use strict 'package==version' syntax.
+    - Package names are normalized per PEP 503; duplicate entries (including
+      identical duplicate pins within or across files) are rejected.
+    """
+    if PackagingVersion is None:
+        errors.append(
+            f"{rel_path}: PEP 440 version validation requires 'packaging.version.Version', "
+            "but 'packaging' is not installed in this Python environment"
+        )
+        return
+
+    try:
+        content = req_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        errors.append(f"{rel_path}: could not read requirements file: {exc}")
+        return
+
+    for lineno, raw_line in enumerate(content.splitlines(), start=1):
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
             continue
-        if "==" in line:
-            pkg, ver = line.split("==", 1)
-            pins[pkg.strip().lower()] = ver.strip()
-    return pins
+
+        spec = INLINE_COMMENT_RE.sub("", stripped).strip()
+        if not spec:
+            continue
+
+        if ";" in spec:
+            errors.append(
+                f"{rel_path}:{lineno}: environment markers (';') are not allowed "
+                f"in pinned requirements files ({stripped!r})"
+            )
+            continue
+
+        match = STRICT_REQUIREMENT_RE.match(spec)
+        if not match:
+            errors.append(
+                f"{rel_path}:{lineno}: requirement must use strict 'package==version' syntax "
+                f"(got {spec!r})"
+            )
+            continue
+
+        pkg_raw, version = match.group(1), match.group(2)
+        try:
+            PackagingVersion(version)
+        except InvalidVersion:
+            errors.append(
+                f"{rel_path}:{lineno}: invalid PEP 440 version {version!r} "
+                f"for package {pkg_raw!r}"
+            )
+            continue
+
+        norm_pkg = normalize_package_name(pkg_raw)
+        if norm_pkg in seen_pins:
+            prev_file, prev_line, prev_ver = seen_pins[norm_pkg]
+            errors.append(
+                f"{rel_path}:{lineno}: duplicate requirement for package {norm_pkg!r} "
+                f"(already pinned to {prev_ver!r} at {prev_file}:{prev_line})"
+            )
+            continue
+
+        seen_pins[norm_pkg] = (rel_path, lineno, version)
 
 
 def load_manifest(path: Path) -> dict[str, Any]:
@@ -242,51 +352,51 @@ def validate_manifest_data(
         if not _is_non_empty_str(py_ver) or not PYTHON_VERSION_RE.match(py_ver):
             errors.append(f"python_toolchain.python_version: invalid version {py_ver!r}")
 
-        packages = toolchain.get("packages")
-        if not isinstance(packages, dict):
-            errors.append("python_toolchain.packages: must be a mapping")
+        if "packages" in toolchain:
+            errors.append(
+                "python_toolchain.packages: must not be defined in manifest; "
+                "requirements files are the authoritative source for Python package pins"
+            )
+
+        req_files = toolchain.get("requirements_files")
+        if not isinstance(req_files, dict) or not req_files:
+            errors.append("python_toolchain.requirements_files: must be a non-empty mapping")
         else:
-            for req_pkg in REQUIRED_PYTHON_PACKAGES:
-                ver = packages.get(req_pkg)
-                if not _is_non_empty_str(ver) or not PIP_VERSION_RE.match(ver):
-                    errors.append(
-                        f"python_toolchain.packages.{req_pkg}: must be a pinned version string (got {ver!r})"
-                    )
+            validated_req_paths: list[tuple[str, str]] = []
+            for label, rel_path in req_files.items():
+                norm_rel = _validate_repo_relative_path(
+                    rel_path, f"python_toolchain.requirements_files.{label}", errors
+                )
+                if norm_rel is not None:
+                    validated_req_paths.append((label, norm_rel))
 
             if repo_root is not None:
-                req_files = toolchain.get("requirements_files")
-                if not isinstance(req_files, dict) or not req_files:
-                    errors.append(
-                        "python_toolchain.requirements_files: must be a non-empty mapping"
-                    )
-                else:
-                    discovered_pins: dict[str, str] = {}
-                    for label, rel_path in req_files.items():
-                        if not _is_non_empty_str(rel_path):
-                            errors.append(
-                                f"python_toolchain.requirements_files.{label}: must be a non-empty path"
-                            )
-                            continue
-                        full_path = repo_root / rel_path
-                        if not full_path.is_file():
-                            errors.append(
-                                f"python_toolchain.requirements_files.{label}: file not found ({rel_path})"
-                            )
-                            continue
-                        discovered_pins.update(_parse_pinned_requirements(full_path))
+                repo_root_resolved = repo_root.resolve()
+                seen_pins: dict[str, tuple[str, int, str]] = {}
+                for label, norm_rel in validated_req_paths:
+                    full_path = (repo_root_resolved / norm_rel).resolve()
+                    try:
+                        full_path.relative_to(repo_root_resolved)
+                    except ValueError:
+                        errors.append(
+                            f"python_toolchain.requirements_files.{label}: "
+                            f"path escapes repository root ({norm_rel!r})"
+                        )
+                        continue
+                    if not full_path.is_file():
+                        errors.append(
+                            f"python_toolchain.requirements_files.{label}: "
+                            f"file not found ({norm_rel})"
+                        )
+                        continue
+                    _validate_requirements_file(full_path, norm_rel, seen_pins, errors)
 
-                    for pkg_name, manifest_ver in packages.items():
-                        norm = str(pkg_name).lower()
-                        if norm not in discovered_pins:
-                            errors.append(
-                                f"python_toolchain.packages.{pkg_name}: missing pinned requirement "
-                                f"'{pkg_name}=={manifest_ver}' in requirements files"
-                            )
-                        elif discovered_pins[norm] != manifest_ver:
-                            errors.append(
-                                f"python_toolchain.packages.{pkg_name}: version {manifest_ver!r} "
-                                f"does not match requirements file pin {discovered_pins[norm]!r}"
-                            )
+                for req_pkg in REQUIRED_PYTHON_PACKAGES:
+                    norm_req = normalize_package_name(req_pkg)
+                    if norm_req not in seen_pins:
+                        errors.append(
+                            f"python_toolchain.requirements_files: missing required pinned package {req_pkg!r}"
+                        )
 
     # 4. Bundled tools section
     tools = data.get("tools")
@@ -521,7 +631,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--check-requirements",
         action="store_true",
-        help="Cross-check python_toolchain.packages against requirements-*.txt files.",
+        help="Validate listed requirements-*.txt files for strict 'package==version' pins.",
     )
     args = parser.parse_args(argv)
 

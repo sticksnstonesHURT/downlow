@@ -14,10 +14,8 @@ import urllib.request
 import time
 import urllib.error
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 from urllib.parse import urlparse
-
-import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
@@ -26,6 +24,7 @@ if str(REPO_ROOT) not in sys.path:
 from scripts.validate_manifest import (
     SHA256_RE,
     SUPPORTED_TARGETS,
+    dump_manifest_yaml,
     load_manifest,
     normalize_gpg_fingerprint,
     validate_manifest_data,
@@ -123,6 +122,11 @@ def parse_checksum_table(text: str) -> dict[str, str]:
         raw_name = m.group(2).strip().replace("\\", "/")
         basename = raw_name.rsplit("/", 1)[-1]
         if SHA256_RE.match(digest) and basename:
+            if basename in mapping and mapping[basename] != digest:
+                raise ChecksumSyncError(
+                    f"Conflicting SHA-256 checksums for {basename!r}: "
+                    f"{mapping[basename]} vs {digest}"
+                )
             mapping[basename] = digest
     return mapping
 
@@ -332,16 +336,27 @@ def resolve_upstream_checksums(
     *,
     fetcher=fetch_bytes,
     verify_gpg: bool | None = None,
+    tool_names: Iterable[str] | None = None,
 ) -> dict[tuple[str, str], str]:
-    """Fetch and parse authoritative upstream SHA-256 checksums for all 12 assets.
+    """Fetch and parse upstream SHA-256 checksums for the selected tools.
 
+    If tool_names is omitted, resolve checksums for all tools in the manifest.
     When a tool enables gpg_verification in the manifest, detached signature
     verification using the pinned fingerprint runs automatically and fails closed.
     """
     resolved: dict[tuple[str, str], str] = {}
     tools = manifest_data.get("tools", {})
 
-    for tool_name, tool in tools.items():
+    if tool_names is None:
+        selected_names = list(tools.keys())
+    else:
+        selected_names = list(tool_names)
+        unknown = [name for name in selected_names if name not in tools]
+        if unknown:
+            raise ChecksumSyncError(f"Unknown tool name(s) for checksum sync: {unknown}")
+
+    for tool_name in selected_names:
+        tool = tools[tool_name]
         assets = tool.get("assets", {})
         shared_url = tool.get("checksum_source_url")
         sig_url = tool.get("signature_source_url")
@@ -487,10 +502,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  - {err}", file=sys.stderr)
         return 1
 
-    manifest_path.write_text(
-        yaml.safe_dump(data, sort_keys=False, width=120),
-        encoding="utf-8",
-    )
+    manifest_path.write_text(dump_manifest_yaml(data), encoding="utf-8")
     print(f"Updated {changed} checksum(s) across {len(resolved)} assets in {args.manifest}.")
     return 0
 

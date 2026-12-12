@@ -17,10 +17,6 @@ python_toolchain:
   requirements_files:
     build: requirements-build.txt
     dev: requirements-dev.txt
-  packages:
-    pyinstaller: 6.22.3
-    pytest: 9.2.0
-    pyyaml: 6.0.4
 tools:
   yt-dlp:
     version: 2026.12.06
