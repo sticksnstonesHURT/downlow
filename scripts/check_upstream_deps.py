@@ -863,7 +863,8 @@ def write_text_atomically(dest: Path, content: str) -> None:
             dir=dest.parent,
         )
         tmp_path = Path(tmp_name)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        # The handoff compares serialized output byte for byte on every platform.
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
             fh.write(content)
             fh.flush()
         os.replace(tmp_path, dest)

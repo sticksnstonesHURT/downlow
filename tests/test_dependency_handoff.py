@@ -151,6 +151,22 @@ def _reject(case, error=h.DependencyHandoffError):
     assert not list(case.live.parent.glob("*.tmp"))
 
 
+def test_atomic_writer_preserves_utf8_lf_bytes(tmp_path, monkeypatch):
+    # Reproduce Windows text-mode defaults even on Linux.
+    original_fdopen = monitor.os.fdopen
+
+    def windows_fdopen(*args, **kwargs):
+        if kwargs.get("newline") is None:
+            kwargs["newline"] = "\r\n"
+        return original_fdopen(*args, **kwargs)
+
+    monkeypatch.setattr(monitor.os, "fdopen", windows_fdopen)
+    path = tmp_path / "report.md"
+    text = "## Update\n\nOld → new\n"
+    monitor.write_text_atomically(path, text)
+    assert path.read_bytes() == text.encode("utf-8")
+
+
 @pytest.mark.parametrize(
     "tool,same_revision",
     [
@@ -327,7 +343,7 @@ def test_recomputed_digest_does_not_authorize_unrelated_changes(make_case, probl
             if change["target"] == "windows-x64":
                 change["filename"] = asset["filename"]
         _write(case.artifact / "result.json", case.update.to_dict())
-        (case.artifact / "report.md").write_text(monitor.render_pr_report(case.update), encoding="utf-8")
+        (case.artifact / "report.md").write_bytes(monitor.render_pr_report(case.update).encode("utf-8"))
     elif problem == "other_tool":
         data["tools"]["deno"]["assets"]["linux-x64"]["sha256"] = "1" * 64
     elif problem == "pin":
@@ -444,7 +460,7 @@ def test_equal_or_older_candidate_rejected_even_with_matching_old_metadata(make_
     for change in update.asset_changes:
         change["old_sha256"] = previous["assets"][change["target"]]["sha256"]
     _write(case.artifact / "result.json", update.to_dict())
-    (case.artifact / "report.md").write_text(monitor.render_pr_report(update), encoding="utf-8")
+    (case.artifact / "report.md").write_bytes(monitor.render_pr_report(update).encode("utf-8"))
     before = case.live.read_bytes()
     with pytest.raises(h.DependencyHandoffError, match="strictly newer"):
         h.validate_and_apply_handoff(**case.apply)
