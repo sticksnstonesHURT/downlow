@@ -57,49 +57,49 @@ tools:
         extract_paths: null
         sha256: 13bfe554bc33a4c476a57f95484ddc3003a67d57381002ce2193005b84cbb81a
   ffmpeg:
-    version: N-129634-g20ecb7c5bf
-    release_tag: autobuild-2026-12-06-21-58
+    version: N-129943-ge31778ac9c
+    release_tag: autobuild-2026-12-13-05-47
     build_variant: gpl
     upstream_repo: yt-dlp/FFmpeg-Builds
-    release_url: https://github.com/yt-dlp/FFmpeg-Builds/releases/tag/autobuild-2026-12-06-21-58
-    checksum_source_url: https://github.com/yt-dlp/FFmpeg-Builds/releases/download/autobuild-2026-12-06-21-58/checksums.sha256
-    build_id: ffmpeg-N-129634-g20ecb7c5bf
+    release_url: https://github.com/yt-dlp/FFmpeg-Builds/releases/tag/autobuild-2026-12-13-05-47
+    checksum_source_url: https://github.com/yt-dlp/FFmpeg-Builds/releases/download/autobuild-2026-12-13-05-47/checksums.sha256
+    build_id: ffmpeg-N-129943-ge31778ac9c
     binaries:
     - ffmpeg
     - ffprobe
     assets:
       windows-x64:
-        filename: ffmpeg-N-129634-g20ecb7c5bf-win64-gpl.zip
-        url: https://github.com/yt-dlp/FFmpeg-Builds/releases/download/autobuild-2026-12-06-21-58/ffmpeg-N-129634-g20ecb7c5bf-win64-gpl.zip
+        filename: ffmpeg-N-129943-ge31778ac9c-win64-gpl.zip
+        url: https://github.com/yt-dlp/FFmpeg-Builds/releases/download/autobuild-2026-12-13-05-47/ffmpeg-N-129943-ge31778ac9c-win64-gpl.zip
         archive_type: zip
         extract_paths:
-          ffmpeg: ffmpeg-N-129634-g20ecb7c5bf-win64-gpl/bin/ffmpeg.exe
-          ffprobe: ffmpeg-N-129634-g20ecb7c5bf-win64-gpl/bin/ffprobe.exe
-        sha256: 1b744fa0f868f1c7ca43de3a99eea757c7454f3b77a6d0eff86ef1e9f3b08bb6
+          ffmpeg: ffmpeg-N-129943-ge31778ac9c-win64-gpl/bin/ffmpeg.exe
+          ffprobe: ffmpeg-N-129943-ge31778ac9c-win64-gpl/bin/ffprobe.exe
+        sha256: 4f92906d5b46669c5f23394427f6bd0034255895847978d4d25d7834e804a0bf
       windows-arm64:
-        filename: ffmpeg-N-129634-g20ecb7c5bf-winarm64-gpl.zip
-        url: https://github.com/yt-dlp/FFmpeg-Builds/releases/download/autobuild-2026-12-06-21-58/ffmpeg-N-129634-g20ecb7c5bf-winarm64-gpl.zip
+        filename: ffmpeg-N-129943-ge31778ac9c-winarm64-gpl.zip
+        url: https://github.com/yt-dlp/FFmpeg-Builds/releases/download/autobuild-2026-12-13-05-47/ffmpeg-N-129943-ge31778ac9c-winarm64-gpl.zip
         archive_type: zip
         extract_paths:
-          ffmpeg: ffmpeg-N-129634-g20ecb7c5bf-winarm64-gpl/bin/ffmpeg.exe
-          ffprobe: ffmpeg-N-129634-g20ecb7c5bf-winarm64-gpl/bin/ffprobe.exe
-        sha256: 41dc2fc9f430b10d98cc1d5101a8ecdf969471ef3ae44c1e8c61f0ccda1aef63
+          ffmpeg: ffmpeg-N-129943-ge31778ac9c-winarm64-gpl/bin/ffmpeg.exe
+          ffprobe: ffmpeg-N-129943-ge31778ac9c-winarm64-gpl/bin/ffprobe.exe
+        sha256: 9943f5895615d020a2b25dc252bfa9798e2a7524f2a8ff8281b5718fdd887789
       linux-x64:
-        filename: ffmpeg-N-129634-g20ecb7c5bf-linux64-gpl.tar.xz
-        url: https://github.com/yt-dlp/FFmpeg-Builds/releases/download/autobuild-2026-12-06-21-58/ffmpeg-N-129634-g20ecb7c5bf-linux64-gpl.tar.xz
+        filename: ffmpeg-N-129943-ge31778ac9c-linux64-gpl.tar.xz
+        url: https://github.com/yt-dlp/FFmpeg-Builds/releases/download/autobuild-2026-12-13-05-47/ffmpeg-N-129943-ge31778ac9c-linux64-gpl.tar.xz
         archive_type: tar.xz
         extract_paths:
-          ffmpeg: ffmpeg-N-129634-g20ecb7c5bf-linux64-gpl/bin/ffmpeg
-          ffprobe: ffmpeg-N-129634-g20ecb7c5bf-linux64-gpl/bin/ffprobe
-        sha256: 7914cf2173de8745a60be8b2a9224f2f5a38f31883c047074d3dcdc36c62889e
+          ffmpeg: ffmpeg-N-129943-ge31778ac9c-linux64-gpl/bin/ffmpeg
+          ffprobe: ffmpeg-N-129943-ge31778ac9c-linux64-gpl/bin/ffprobe
+        sha256: e01503983ad1e9462e471eb9c7acaab42fc69d7ac96e13042f7d251fa0c310de
       linux-arm64:
-        filename: ffmpeg-N-129634-g20ecb7c5bf-linuxarm64-gpl.tar.xz
-        url: https://github.com/yt-dlp/FFmpeg-Builds/releases/download/autobuild-2026-12-06-21-58/ffmpeg-N-129634-g20ecb7c5bf-linuxarm64-gpl.tar.xz
+        filename: ffmpeg-N-129943-ge31778ac9c-linuxarm64-gpl.tar.xz
+        url: https://github.com/yt-dlp/FFmpeg-Builds/releases/download/autobuild-2026-12-13-05-47/ffmpeg-N-129943-ge31778ac9c-linuxarm64-gpl.tar.xz
         archive_type: tar.xz
         extract_paths:
-          ffmpeg: ffmpeg-N-129634-g20ecb7c5bf-linuxarm64-gpl/bin/ffmpeg
-          ffprobe: ffmpeg-N-129634-g20ecb7c5bf-linuxarm64-gpl/bin/ffprobe
-        sha256: 526355c150ed4437451a61229b1af8660c06fc93337b8b9e1ad4514890fb57db
+          ffmpeg: ffmpeg-N-129943-ge31778ac9c-linuxarm64-gpl/bin/ffmpeg
+          ffprobe: ffmpeg-N-129943-ge31778ac9c-linuxarm64-gpl/bin/ffprobe
+        sha256: 03f9c8c43505ea4edecc033ec8fc82be3f4a8b479458cd5418e08125eb44ca39
   deno:
     version: 2.9.9
     release_tag: v2.9.9
