@@ -30,8 +30,10 @@ def test_update_flag_invokes_yt_dlp_and_handles_oserror(fake_tools, monkeypatch)
     mock_run = MagicMock(return_value=MagicMock(returncode=0))
     monkeypatch.setattr(yt.subprocess, "run", mock_run)
     assert yt.main() == 0
-    mock_run.assert_called_once_with([fake_tools["yt-dlp"], "-U"])
-
+    mock_run.assert_called_once_with(
+        [fake_tools["yt-dlp"], "-U"],
+        timeout=120,
+    )
     monkeypatch.setattr(yt.subprocess, "run", MagicMock(side_effect=OSError("exec failed")))
     assert yt.main() == 1
 
@@ -308,6 +310,60 @@ def test_single_video_metadata_fetch_retries_on_bot_error_and_saves_browser(
     assert fetch_calls[1][fetch_calls[1].index("--cookies-from-browser") + 1] == "firefox"
     dl_cmd = mock_live.call_args[0][0]
     assert dl_cmd[dl_cmd.index("--cookies-from-browser") + 1] == "firefox"
+    saved = json.loads(cfg_file.read_text(encoding="utf-8"))
+    assert saved["cookies_from_browser"] == "firefox"
+    assert list(temp_root.iterdir()) == []
+
+
+def test_single_video_download_cookie_retry_removes_load_info_json(
+    isolated_config, fake_tools, feed_inputs, tmp_path, monkeypatch
+):
+    _, cfg_file = isolated_config
+    monkeypatch.setattr(sys, "argv", ["yt", "https://youtu.be/abc"])
+    temp_root = tmp_path / "temps"
+    temp_root.mkdir()
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(temp_root))
+
+    info_payload = {
+        "formats": [
+            {"vcodec": "avc1", "acodec": "none", "height": 720, "filesize": 10_000_000}
+        ],
+        "subtitles": {},
+        "automatic_captions": {},
+    }
+
+    def fake_fetch(cmd, **kw):
+        out_base = Path(cmd[cmd.index("-o") + 1])
+        Path(f"{out_base}.info.json").write_text(
+            json.dumps(info_payload), encoding="utf-8"
+        )
+        return MagicMock(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(yt.subprocess, "run", fake_fetch)
+
+    mock_live = MagicMock(side_effect=[
+        (1, "ERROR: HTTP Error 429: Too Many Requests"),
+        (0, ""),
+    ])
+    monkeypatch.setattr(yt, "run_yt_dlp_live", mock_live)
+
+    # type=1 (video), quality=best, subs=n, sponsorblock=0,
+    # retry browser=firefox, save browser=y
+    feed_inputs(["1", "", "n", "0", "firefox", "y"])
+
+    assert yt.main() == 0
+    assert mock_live.call_count == 2
+
+    initial_cmd = mock_live.call_args_list[0][0][0]
+    assert "--load-info-json" in initial_cmd
+    info_json_path = initial_cmd[initial_cmd.index("--load-info-json") + 1]
+
+    retry_cmd = mock_live.call_args_list[1][0][0]
+    assert "--load-info-json" not in retry_cmd
+    assert info_json_path not in retry_cmd
+    assert "https://youtu.be/abc" in retry_cmd
+    assert retry_cmd[retry_cmd.index("--cookies-from-browser") + 1] == "firefox"
+
     saved = json.loads(cfg_file.read_text(encoding="utf-8"))
     assert saved["cookies_from_browser"] == "firefox"
     assert list(temp_root.iterdir()) == []

@@ -277,7 +277,10 @@ def main() -> int:
     if len(sys.argv) > 1 and sys.argv[1] in ("--update", "-U"):
         cprint("Updating yt-dlp...", CYAN)
         try:
-            return subprocess.run([yt_dlp_bin, "-U"]).returncode
+            return subprocess.run([yt_dlp_bin, "-U"], timeout=120).returncode
+        except subprocess.TimeoutExpired:
+            cprint("ERROR: yt-dlp update timed out after 120 seconds.", RED)
+            return 1
         except OSError as e:
             cprint(f"ERROR: Could not run yt-dlp: {e}", RED)
             return 1
@@ -451,7 +454,16 @@ def main() -> int:
             temp_json_file = Path(f"{temp_base}.info.json")
 
             fetch_cmd = (
-                [yt_dlp_bin, "--no-playlist", "--write-info-json", "--skip-download", "-o", str(temp_base)]
+                [
+                    yt_dlp_bin,
+                    "--no-playlist",
+                    "--write-info-json",
+                    "--skip-download",
+                    "--socket-timeout",
+                    "30",
+                    "-o",
+                    str(temp_base),
+                ]
                 + js_runtime_args
                 + cookie_args
                 + [url]
@@ -463,7 +475,11 @@ def main() -> int:
                     text=True,
                     encoding="utf-8",
                     errors="replace",
+                    timeout=60,
                 )
+            except subprocess.TimeoutExpired:
+                cprint("ERROR: Fetching video metadata timed out after 60 seconds.", RED)
+                return 1
             except OSError as e:
                 cprint(f"ERROR: Could not run yt-dlp: {e}", RED)
                 return 1
@@ -475,8 +491,18 @@ def main() -> int:
                     prompted_browser = chosen_browser
                     cookie_args = ["--cookies-from-browser", chosen_browser]
                     cprint(f"\nRetrying with {chosen_browser} cookies...", YELLOW)
+
                     fetch_cmd = (
-                        [yt_dlp_bin, "--no-playlist", "--write-info-json", "--skip-download", "-o", str(temp_base)]
+                        [
+                            yt_dlp_bin,
+                            "--no-playlist",
+                            "--write-info-json",
+                            "--skip-download",
+                            "--socket-timeout",
+                            "30",
+                            "-o",
+                            str(temp_base),
+                        ]
                         + js_runtime_args
                         + cookie_args
                         + [url]
@@ -488,7 +514,11 @@ def main() -> int:
                             text=True,
                             encoding="utf-8",
                             errors="replace",
+                            timeout=60,
                         )
+                    except subprocess.TimeoutExpired:
+                        cprint("ERROR: Fetching video metadata timed out after 60 seconds.", RED)
+                        return 1
                     except OSError as e:
                         cprint(f"ERROR: Could not run yt-dlp: {e}", RED)
                         return 1
@@ -722,7 +752,7 @@ def main() -> int:
         cprint("\nDownloading...", GREEN)
         cprint(f"Saving to: {download_dir}\n", GREEN)
 
-        cmd = [yt_dlp_bin] + yt_args + cookie_args
+        cmd = [yt_dlp_bin, "--socket-timeout", "30"] + yt_args + cookie_args
         if not temp_json_file:
             cmd += targets
 
@@ -739,9 +769,18 @@ def main() -> int:
                 prompted_browser = chosen_browser
                 cookie_args = ["--cookies-from-browser", chosen_browser]
                 cprint(f"\nRetrying download with {chosen_browser} cookies...\n", YELLOW)
-                retry_cmd = [yt_dlp_bin] + yt_args + cookie_args
-                if not temp_json_file:
-                    retry_cmd += targets
+                retry_args = []
+                skip_next = False
+                for arg in yt_args:
+                    if skip_next:
+                        skip_next = False
+                        continue
+                    if arg == "--load-info-json":
+                        skip_next = True
+                        continue
+                    retry_args.append(arg)
+
+                retry_cmd = [yt_dlp_bin, "--socket-timeout", "30"] + retry_args + cookie_args + targets
                 try:
                     exit_code, _ = run_yt_dlp_live(retry_cmd)
                 except OSError as e:
