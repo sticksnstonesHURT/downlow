@@ -101,42 +101,42 @@ tools:
           ffprobe: ffmpeg-N-129634-g20ecb7c5bf-linuxarm64-gpl/bin/ffprobe
         sha256: 526355c150ed4437451a61229b1af8660c06fc93337b8b9e1ad4514890fb57db
   deno:
-    version: 2.9.8
-    release_tag: v2.9.8
+    version: 2.9.9
+    release_tag: v2.9.9
     upstream_repo: denoland/deno
-    release_url: https://github.com/denoland/deno/releases/tag/v2.9.8
+    release_url: https://github.com/denoland/deno/releases/tag/v2.9.9
     binaries:
     - deno
     assets:
       windows-x64:
         filename: deno-x86_64-pc-windows-msvc.zip
-        url: https://github.com/denoland/deno/releases/download/v2.9.8/deno-x86_64-pc-windows-msvc.zip
-        checksum_url: https://github.com/denoland/deno/releases/download/v2.9.8/deno-x86_64-pc-windows-msvc.zip.sha256sum
+        url: https://github.com/denoland/deno/releases/download/v2.9.9/deno-x86_64-pc-windows-msvc.zip
+        checksum_url: https://github.com/denoland/deno/releases/download/v2.9.9/deno-x86_64-pc-windows-msvc.zip.sha256sum
         archive_type: zip
         extract_paths:
           deno: deno.exe
-        sha256: cba84b26e0df5ae7f74fc66b86a95b866872a86292ebd84fa1e959927edd93bf
+        sha256: efdeb5d780faba02b4af2dddaaae6b360c188f97f0e43774df56e0240b7aeade
       windows-arm64:
         filename: deno-aarch64-pc-windows-msvc.zip
-        url: https://github.com/denoland/deno/releases/download/v2.9.8/deno-aarch64-pc-windows-msvc.zip
-        checksum_url: https://github.com/denoland/deno/releases/download/v2.9.8/deno-aarch64-pc-windows-msvc.zip.sha256sum
+        url: https://github.com/denoland/deno/releases/download/v2.9.9/deno-aarch64-pc-windows-msvc.zip
+        checksum_url: https://github.com/denoland/deno/releases/download/v2.9.9/deno-aarch64-pc-windows-msvc.zip.sha256sum
         archive_type: zip
         extract_paths:
           deno: deno.exe
-        sha256: b413b92b735b50c198e8fe3b85af1aa50e29d5f72e229aab701d132286e14cef
+        sha256: ff26a561821d20dde72a982a69d5db2dfc70cec75abdfdf620666f4f076d9d41
       linux-x64:
         filename: deno-x86_64-unknown-linux-gnu.zip
-        url: https://github.com/denoland/deno/releases/download/v2.9.8/deno-x86_64-unknown-linux-gnu.zip
-        checksum_url: https://github.com/denoland/deno/releases/download/v2.9.8/deno-x86_64-unknown-linux-gnu.zip.sha256sum
+        url: https://github.com/denoland/deno/releases/download/v2.9.9/deno-x86_64-unknown-linux-gnu.zip
+        checksum_url: https://github.com/denoland/deno/releases/download/v2.9.9/deno-x86_64-unknown-linux-gnu.zip.sha256sum
         archive_type: zip
         extract_paths:
           deno: deno
-        sha256: e890975bc2549807bbcc0b584ffafda72cc7c93349dd99c80483dd784f6c4609
+        sha256: 96d071a7efe3104f3aab665ea4cfd7be8268a9b0e1ecdb4648b0108da91dd909
       linux-arm64:
         filename: deno-aarch64-unknown-linux-gnu.zip
-        url: https://github.com/denoland/deno/releases/download/v2.9.8/deno-aarch64-unknown-linux-gnu.zip
-        checksum_url: https://github.com/denoland/deno/releases/download/v2.9.8/deno-aarch64-unknown-linux-gnu.zip.sha256sum
+        url: https://github.com/denoland/deno/releases/download/v2.9.9/deno-aarch64-unknown-linux-gnu.zip
+        checksum_url: https://github.com/denoland/deno/releases/download/v2.9.9/deno-aarch64-unknown-linux-gnu.zip.sha256sum
         archive_type: zip
         extract_paths:
           deno: deno
-        sha256: d49596c20b9788cf8f5d8ddf644103d4bde56ed239753f0bdb92ba9361d51905
+        sha256: 038787cef2029b4c8260abfea17bbfd7b7af2d62e023d4d629d0006848c36df1
