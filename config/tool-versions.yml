@@ -19,12 +19,12 @@ python_toolchain:
     dev: requirements-dev.txt
 tools:
   yt-dlp:
-    version: 2026.12.06
-    release_tag: 2026.12.06
+    version: 2026.12.12
+    release_tag: 2026.12.12
     upstream_repo: yt-dlp/yt-dlp
-    release_url: https://github.com/yt-dlp/yt-dlp/releases/tag/2026.12.06
-    checksum_source_url: https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/SHA2-256SUMS
-    signature_source_url: https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/SHA2-256SUMS.sig
+    release_url: https://github.com/yt-dlp/yt-dlp/releases/tag/2026.12.12
+    checksum_source_url: https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/SHA2-256SUMS
+    signature_source_url: https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/SHA2-256SUMS.sig
     gpg_verification:
       enabled: true
       public_key_url: https://github.com/yt-dlp/yt-dlp/raw/master/public.key
@@ -34,28 +34,28 @@ tools:
     assets:
       windows-x64:
         filename: yt-dlp.exe
-        url: https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/yt-dlp.exe
+        url: https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp.exe
         archive_type: binary
         extract_paths: null
-        sha256: ac8abef21e2c2a6a341cff7969b05497aad40390b22beb5ab1bd1cdcf8792df5
+        sha256: 4ecf269cf8d492df9a1e5c8b52658a2b531bb18cb7739045229707fa3d8c76b6
       windows-arm64:
         filename: yt-dlp_arm64.exe
-        url: https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/yt-dlp_arm64.exe
+        url: https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp_arm64.exe
         archive_type: binary
         extract_paths: null
-        sha256: c573b573e0a12d6889ab9c39a96377026cfb31b50503499f9793cca69c0f6c82
+        sha256: 3d672ebda85418e572033f6239c9f93f1c93b0db4f85460a84e62333e3e2a229
       linux-x64:
         filename: yt-dlp_linux
-        url: https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/yt-dlp_linux
+        url: https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp_linux
         archive_type: binary
         extract_paths: null
-        sha256: babeaad74de6d6457ea026b3934fff8de57e0d65a353d93895957af07c427046
+        sha256: 57fb976d662123be366065e364f0f4a8924007c2988c7b1ca3b309201333cc7a
       linux-arm64:
         filename: yt-dlp_linux_aarch64
-        url: https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/yt-dlp_linux_aarch64
+        url: https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp_linux_aarch64
         archive_type: binary
         extract_paths: null
-        sha256: 08f4e51c5b8ed97db1a9ee4b0a30d4865472223f8ebb8684dc343f726e2cac31
+        sha256: 13bfe554bc33a4c476a57f95484ddc3003a67d57381002ce2193005b84cbb81a
   ffmpeg:
     version: N-129634-g20ecb7c5bf
     release_tag: autobuild-2026-12-06-21-58
