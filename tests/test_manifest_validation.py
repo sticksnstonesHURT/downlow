@@ -188,9 +188,11 @@ def test_malformed_tool_version_fails(valid_manifest_data, tool_name, bad_versio
 
 
 def test_deno_tag_version_mismatch_fails(valid_manifest_data):
-    valid_manifest_data["tools"]["deno"]["release_tag"] = "v2.9.9"
+    deno = valid_manifest_data["tools"]["deno"]
+    major, minor, patch = deno["version"].split(".")
+    deno["release_tag"] = f"v{major}.{minor}.{int(patch) + 1}"
     errors, _ = vm.validate_manifest_data(valid_manifest_data)
-    assert any("tools.deno.release_tag" in e for e in errors)
+    assert any("tools.deno.release_tag: expected" in e for e in errors)
 
 
 def test_ffmpeg_build_id_mismatch_fails(valid_manifest_data):
@@ -416,10 +418,10 @@ def test_render_versions_txt_uses_downlow_and_manifest_fields(valid_manifest_dat
     assert "Downlow: v1.0.0" in text
     assert "yt-cli:" not in text
     assert "target: linux-x64" in text
-    assert "yt-dlp: 2026.12.06" in text
-    assert "ffmpeg: N-129634-g20ecb7c5bf" in text
-    assert "ffprobe: N-129634-g20ecb7c5bf" in text
-    assert "deno: 2.9.8" in text
+    tools = filled["tools"]
+    for name in ("yt-dlp", "ffmpeg", "deno"):
+        assert f"{name}: {tools[name]['version']} (tag: {tools[name]['release_tag']}," in text
+    assert f"ffprobe: {tools['ffmpeg']['version']} (matching ffmpeg build)" in text
     assert f"sha256: {'a' * 64}" in text
 
 
