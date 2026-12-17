@@ -1,0 +1,141 @@
+"""Run one core operation on a background thread without a Qt event loop."""
+from dataclasses import dataclass, field
+from threading import Event
+
+from PySide6.QtCore import QObject, QThread, Signal
+
+from downlow import (
+    Cancelled, CompletedEvent, CookieSettings, DownloadEngine, DownloadError,
+    DownloadEvent, DownloadRequest, DownloadResult, DownloadStatus, ErrorCode,
+    ErrorEvent, InspectionError, ProgressEvent, StageEvent, StartedEvent,
+    VideoMetadata, WarningEvent,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class InspectionRequest:
+    url: str
+    cookies: CookieSettings
+
+
+@dataclass(frozen=True, slots=True)
+class InspectionResult:
+    job_id: str
+    url: str
+    metadata: VideoMetadata
+    cookies: CookieSettings
+
+
+@dataclass(slots=True)
+class CookiePrompt:
+    """One reply from the UI. The engine holds no locks during this callback."""
+
+    job_id: str
+    error: DownloadError
+    browser: str | None = None
+    remember: bool = False
+    _answered: Event = field(default_factory=Event)
+
+    def answer(self, browser: str | None, remember: bool = False) -> None:
+        if not self._answered.is_set():
+            self.browser = browser
+            self.remember = remember
+            self._answered.set()
+
+    def wait(self, cancel: Event) -> str | None:
+        while not self._answered.wait(0.05):
+            if cancel.is_set():
+                return None
+        return None if cancel.is_set() else self.browser
+
+
+class JobWorker(QThread):
+    """One-shot worker. Only the cancellation token is written by the caller."""
+
+    job_started = Signal(StartedEvent)
+    stage_changed = Signal(StageEvent)
+    progress = Signal(ProgressEvent)
+    warning = Signal(WarningEvent)
+    error = Signal(ErrorEvent)
+    completed = Signal(CompletedEvent)
+    inspected = Signal(InspectionResult)
+    cookie_requested = Signal(CookiePrompt)
+
+    def __init__(
+        self, engine: DownloadEngine, job_id: str,
+        request: DownloadRequest | InspectionRequest, parent: QObject | None = None,
+    ):
+        super().__init__(parent)
+        self.engine = engine
+        self.job_id = job_id
+        self.request = request
+        self.cancel_event = Event()
+        self.remember_browser: str | None = None
+        self._last_error: DownloadError | None = None
+        self._completed = False
+
+    def cancel(self) -> None:
+        # A queued slot cannot interrupt a synchronous engine call.
+        self.cancel_event.set()
+
+    def _retry(self, error: DownloadError) -> str | None:
+        if self.cancel_event.is_set():
+            return None
+        prompt = CookiePrompt(self.job_id, error)
+        self.cookie_requested.emit(prompt)
+        browser = prompt.wait(self.cancel_event)
+        if prompt.remember:
+            self.remember_browser = browser
+        return browser
+
+    def _forward(self, event: DownloadEvent) -> None:
+        if isinstance(event, StartedEvent):
+            self.job_started.emit(event)
+        elif isinstance(event, StageEvent):
+            self.stage_changed.emit(event)
+        elif isinstance(event, ProgressEvent):
+            self.progress.emit(event)
+        elif isinstance(event, WarningEvent):
+            self.warning.emit(event)
+        elif isinstance(event, ErrorEvent):
+            self._last_error = event.error
+            self.error.emit(event)
+        elif isinstance(event, CompletedEvent):
+            self._completed = True
+            self.completed.emit(event)
+
+    def _inspect(self, request: InspectionRequest) -> DownloadResult:
+        self.job_started.emit(StartedEvent(self.job_id))
+        with self.engine.inspect(
+            request.url, cookies=request.cookies, job_id=self.job_id,
+            cancel=self.cancel_event, emit=self._forward, retry_browser=self._retry,
+        ) as info:
+            # Never send a path owned by the temporary inspection context to Qt.
+            snapshot = InspectionResult(self.job_id, request.url, info.metadata, info.cookies)
+        if self.cancel_event.is_set():
+            raise Cancelled
+        self.inspected.emit(snapshot)
+        return DownloadResult(DownloadStatus.SUCCESS, 0)
+
+    def run(self) -> None:
+        try:
+            if isinstance(self.request, InspectionRequest):
+                result = self._inspect(self.request)
+            else:
+                result = self.engine.download(
+                    self.request, job_id=self.job_id, cancel=self.cancel_event,
+                    emit=self._forward, retry_browser=self._retry,
+                )
+        except Cancelled:
+            result = DownloadResult(DownloadStatus.CANCELLED, 130)
+        except InspectionError as exc:
+            result = DownloadResult(DownloadStatus.FAILED, 1, exc.error)
+        except Exception as exc:
+            # An exception crossing QThread.run would leave the queue in limbo.
+            error = DownloadError(ErrorCode.PROCESS_ERROR, str(exc) or type(exc).__name__)
+            result = DownloadResult(DownloadStatus.FAILED, 1, error)
+
+        if not self._completed:
+            if result.error and result.error != self._last_error:
+                self.error.emit(ErrorEvent(self.job_id, result.error))
+            self.completed.emit(CompletedEvent(self.job_id, result))
