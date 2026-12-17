@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 import yt
+from downlow import tools
 
 
 # ---------- CLI Flags & Startup ----------
@@ -20,7 +21,7 @@ def test_help_flag_returns_zero(monkeypatch, capsys):
 
 def test_missing_yt_dlp_returns_one(monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", ["yt", "https://youtu.be/abc"])
-    monkeypatch.setattr(yt, "find_tool", lambda _name: None)
+    monkeypatch.setattr(tools, "find_tool", lambda _name, app_dir=None: None)
     assert yt.main() == 1
     assert "yt-dlp not found" in capsys.readouterr().out
 
@@ -99,7 +100,7 @@ def test_audio_invalid_choice_returns_one(isolated_config, fake_tools, feed_inpu
 
 def test_audio_best_original_without_ffmpeg_uses_strict_bestaudio(isolated_config, tmp_path, feed_inputs, monkeypatch):
     monkeypatch.setattr(sys, "argv", ["yt", "https://youtu.be/abc"])
-    monkeypatch.setattr(yt, "find_tool", lambda name: str(tmp_path / "yt-dlp") if name == "yt-dlp" else None)
+    monkeypatch.setattr(tools, "find_tool", lambda name, app_dir=None: str(tmp_path / "yt-dlp") if name == "yt-dlp" else None)
     # type=2 (audio), format=2 (best original); no SponsorBlock prompt because ffmpeg is absent
     feed_inputs(["2", "2"])
     mock_live = MagicMock(return_value=(0, ""))
@@ -113,7 +114,7 @@ def test_audio_best_original_without_ffmpeg_uses_strict_bestaudio(isolated_confi
 
 def test_audio_mp3_requires_ffmpeg(isolated_config, tmp_path, feed_inputs, monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", ["yt", "https://youtu.be/abc"])
-    monkeypatch.setattr(yt, "find_tool", lambda name: str(tmp_path / "yt-dlp") if name == "yt-dlp" else None)
+    monkeypatch.setattr(tools, "find_tool", lambda name, app_dir=None: str(tmp_path / "yt-dlp") if name == "yt-dlp" else None)
     feed_inputs(["2", "1"])
 
     assert yt.main() == 1

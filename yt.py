@@ -8,6 +8,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+from downlow.config import VALID_BROWSERS, config_path, get_cookie_args, load_settings, save_cookie_browser
+from downlow.tools import discover_tools, get_js_runtime_args
+
 # Enable ANSI colors on Windows terminals
 if os.name == "nt":
     os.system("")
@@ -21,9 +24,6 @@ MAGENTA = "\033[95m"
 GRAY = "\033[90m"
 RESET = "\033[0m"
 
-CONFIG_DIR = Path.home() / ".yt-cli"
-CONFIG_FILE = CONFIG_DIR / "config.json"
-VALID_BROWSERS = ("firefox", "chrome", "edge", "brave", "opera", "vivaldi", "chromium", "safari")
 URL_PATTERN = re.compile(r"^https?://\S+$")
 
 
@@ -41,30 +41,10 @@ def print_help() -> None:
 
 
 # ---------- Bundled Tool Lookup ----------
-def get_app_dir() -> Path:
-    """Return the folder where the compiled executable (or yt.py) lives."""
-    if getattr(sys, "frozen", False):
-        return Path(sys.executable).resolve().parent
-    return Path(__file__).resolve().parent
+def warn(message: str) -> None:
+    cprint(f"WARNING: {message}", YELLOW)
 
 
-def find_tool(name: str) -> str | None:
-    """Look in bundled bin/ folder first, then fall back to system PATH."""
-    exe_name = f"{name}.exe" if os.name == "nt" else name
-    bundled = get_app_dir() / "bin" / exe_name
-    if bundled.is_file() and (os.name == "nt" or os.access(bundled, os.X_OK)):
-        return str(bundled)
-    return shutil.which(name)
-
-
-def get_js_runtime_args(deno_bin: str | None) -> list[str]:
-    """Build yt-dlp JS runtime arguments when Deno is discovered."""
-    if deno_bin:
-        return ["--js-runtimes", f"deno:{deno_bin}"]
-    return []
-
-
-# ---------- Subprocess Streaming ----------
 def run_yt_dlp_live(cmd: list[str]) -> tuple[int, str]:
     """Run yt-dlp with live terminal output while capturing stderr for error inspection."""
     stderr_lines: list[str] = []
@@ -93,78 +73,6 @@ def run_yt_dlp_live(cmd: list[str]) -> tuple[int, str]:
 
 
 # ---------- Config & Settings ----------
-def load_config() -> dict:
-    """Load settings from Env Vars -> Config File -> Defaults."""
-    default_video = str(Path.home() / "Downloads" / "Youtube videos")
-    default_music = str(Path.home() / "Downloads" / "Youtube Music")
-
-    file_cfg: dict = {}
-    if CONFIG_FILE.exists():
-        try:
-            loaded = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict):
-                file_cfg = loaded
-            else:
-                cprint(f"WARNING: Invalid format in {CONFIG_FILE}, using defaults.", YELLOW)
-        except Exception:
-            cprint(f"WARNING: Could not read {CONFIG_FILE}, using defaults.", YELLOW)
-    else:
-        try:
-            CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-            CONFIG_FILE.write_text(
-                json.dumps(
-                    {
-                        "video_dir": default_video,
-                        "music_dir": default_music,
-                        "cookies_from_browser": "",
-                        "cookies_file": "",
-                    },
-                    indent=2,
-                ),
-                encoding="utf-8",
-            )
-        except Exception:
-            pass
-
-    return {
-        "video_dir": Path(os.environ.get("YT_VIDEO_DIR") or file_cfg.get("video_dir") or default_video).expanduser(),
-        "music_dir": Path(os.environ.get("YT_MUSIC_DIR") or file_cfg.get("music_dir") or default_music).expanduser(),
-        "cookies_from_browser": str(os.environ.get("YT_COOKIES_BROWSER") or file_cfg.get("cookies_from_browser") or "").strip().lower(),
-        "cookies_file": str(os.environ.get("YT_COOKIES_FILE") or file_cfg.get("cookies_file") or "").strip(),
-    }
-
-
-def save_cookie_browser(browser: str) -> None:
-    """Save chosen browser to config.json without overwriting existing folder paths."""
-    try:
-        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        data: dict = {}
-        if CONFIG_FILE.exists():
-            try:
-                loaded = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-                if isinstance(loaded, dict):
-                    data = loaded
-            except Exception:
-                data = {}
-        data["cookies_from_browser"] = browser
-        CONFIG_FILE.write_text(json.dumps(data, indent=2), encoding="utf-8")
-        cprint(f"  -> Saved '{browser}' to {CONFIG_FILE}", GREEN)
-    except Exception as e:
-        cprint(f"  WARNING: Could not save config: {e}", YELLOW)
-
-
-def get_cookie_args(browser: str, cookies_file: str) -> list[str]:
-    """Build yt-dlp cookie arguments if configured."""
-    if cookies_file:
-        cookie_path = Path(cookies_file).expanduser()
-        if cookie_path.is_file():
-            return ["--cookies", str(cookie_path)]
-        cprint(f"WARNING: Configured cookies_file not found: {cookie_path}", YELLOW)
-    if browser:
-        return ["--cookies-from-browser", browser]
-    return []
-
-
 def is_bot_or_rate_limit(output: str) -> bool:
     """Detect YouTube anti-bot or HTTP 429 rate-limit errors."""
     text = output.lower()
@@ -266,10 +174,9 @@ def main() -> int:
         print_help()
         return 0
 
-    yt_dlp_bin = find_tool("yt-dlp")
-    ffmpeg_bin = find_tool("ffmpeg")
-    deno_bin = find_tool("deno")
-
+    tools = discover_tools()
+    yt_dlp_bin = tools.yt_dlp
+    ffmpeg_bin = tools.ffmpeg
     if not yt_dlp_bin:
         cprint("ERROR: yt-dlp not found (neither bundled in bin/ nor in PATH).", RED)
         return 1
@@ -285,13 +192,11 @@ def main() -> int:
             cprint(f"ERROR: Could not run yt-dlp: {e}", RED)
             return 1
 
-    cfg = load_config()
-    video_dir: Path = cfg["video_dir"]
-    music_dir: Path = cfg["music_dir"]
-    cookie_browser: str = cfg["cookies_from_browser"]
-    cookies_file: str = cfg["cookies_file"]
-    cookie_args = get_cookie_args(cookie_browser, cookies_file)
-    js_runtime_args = get_js_runtime_args(deno_bin)
+    cfg = load_settings(warn=warn)
+    video_dir = cfg.video_dir
+    music_dir = cfg.music_dir
+    cookie_args = get_cookie_args(cfg.cookies, warn=warn)
+    js_runtime_args = get_js_runtime_args(tools.deno)
     prompted_browser: str | None = None
 
     has_ffmpeg = bool(ffmpeg_bin)
@@ -801,7 +706,11 @@ def main() -> int:
         if prompted_browser:
             save_ans = input(f"Save '{prompted_browser}' to config.json so it's used automatically next time? (y/n): ").strip().lower()
             if save_ans in ("y", "yes"):
-                save_cookie_browser(prompted_browser)
+                try:
+                    save_cookie_browser(prompted_browser)
+                    cprint(f"  -> Saved '{prompted_browser}' to {config_path()}", GREEN)
+                except OSError as e:
+                    cprint(f"  WARNING: Could not save config: {e}", YELLOW)
     elif is_playlist or is_batch:
         cprint(f"Finished with some skipped/unavailable items (Exit code: {exit_code}).", YELLOW)
         cprint("Tip: If YouTube blocked your IP, set 'cookies_from_browser' in ~/.yt-cli/config.json.", GRAY)
