@@ -151,3 +151,33 @@ def test_cookie_preference_preserves_unknown_keys_and_file_paths(download, isola
     feed_inputs(["2", "2", "", "firefox", "y"])
     assert yt.main() == 0
     assert json.loads(config.read_text(encoding="utf-8")) == {**saved, "cookies_from_browser": "firefox"}
+
+
+def test_core_import_is_independent_of_cli_and_site_packages(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    code = """
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import downlow
+assert 'yt' not in sys.modules
+assert not any(name.startswith("PySide") for name in sys.modules)
+assert all(hasattr(downlow, name) for name in downlow.__all__)
+assert downlow.tools.get_app_dir() == Path(sys.argv[1])
+"""
+    result = subprocess.run(
+        [sys.executable, "-I", "-B", "-S", "-c", code, str(root)],
+        cwd=tmp_path, text=True, capture_output=True, timeout=15,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == result.stderr == ""
+
+
+def test_source_from_unrelated_cwd_help_without_tools(tmp_path):
+    script = Path(yt.__file__).resolve()
+    result = subprocess.run(
+        [sys.executable, "-B", str(script), "-h"],
+        cwd=tmp_path, capture_output=True, text=True, timeout=15,
+    )
+    assert result.returncode == 0 and "Usage:" in result.stdout
+    assert result.stderr == ""

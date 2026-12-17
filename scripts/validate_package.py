@@ -6,7 +6,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import wave
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from threading import Thread
 
 
 def _isolated_env(home_dir: Path) -> dict[str, str]:
@@ -20,6 +24,43 @@ def _isolated_env(home_dir: Path) -> dict[str, str]:
     for var in ("YT_VIDEO_DIR", "YT_MUSIC_DIR", "YT_COOKIES_BROWSER", "YT_COOKIES_FILE"):
         env.pop(var, None)
     return env
+
+
+def _validate_download(exe: Path, work_dir: Path) -> None:
+    """Exercise the relocated CLI, its worker and bundled binaries without YouTube."""
+    media = work_dir / "media"
+    media.mkdir()
+    with wave.open(str(media / "sample.wav"), "wb") as stream:
+        stream.setparams((1, 2, 22050, 0, "NONE", ""))
+        stream.writeframes(bytes(44100))
+
+    home = work_dir / "isolated home"
+    home.mkdir()
+    music = home / "test music"
+    env = _isolated_env(home)
+    env.update({
+        "PATH": str(work_dir), "YT_MUSIC_DIR": str(music),
+        "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1",
+        "XDG_CONFIG_HOME": str(home), "APPDATA": str(home),
+    })
+    handler = partial(SimpleHTTPRequestHandler, directory=str(media))
+    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            result = subprocess.run(
+                [str(exe), f"http://127.0.0.1:{server.server_port}/sample.wav"],
+                input="2\n1\n0\n", cwd=work_dir, env=env, capture_output=True,
+                text=True, encoding="utf-8", errors="replace", timeout=90,
+            )
+        finally:
+            server.shutdown()
+            thread.join()
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, f"Packaged audio download failed: {output}"
+    assert "__DOWNLOW__" not in output, f"Internal progress record leaked: {output}"
+    assert "100.0%" in output and "Download completed successfully!" in output, output
+    assert any(path.stat().st_size for path in music.glob("*.mp3")), output
 
 
 def validate_bundle(dist_dir: Path) -> None:
@@ -128,6 +169,8 @@ def validate_bundle(dist_dir: Path) -> None:
         )
         assert spaced_res.returncode == 0, f"Spaced-path execution failed: {spaced_res.stderr}"
         assert "Usage:" in spaced_res.stdout
+
+        _validate_download(spaced_bundle / exe_name, work_dir)
 
     print(f"All package validation checks passed for: {dist_dir}")
 
