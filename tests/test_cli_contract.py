@@ -26,6 +26,25 @@ def option(cmd, flag):
     return cmd[cmd.index(flag) + 1]
 
 
+def test_saved_transfer_options_keep_interactive_cli_choices(download, isolated_config, monkeypatch, feed_inputs):
+    folder, path = isolated_config
+    folder.mkdir()
+    path.write_text(json.dumps({
+        "container": "mp4", "rate_limit": "2M", "default_mode": "audio_mp3",
+        "default_quality": 1080, "default_subtitles": "en", "default_sponsorblock": "deep-clean",
+    }), encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["yt", PLAYLIST])
+    feed_inputs(["", "720", "n", "none"])
+    assert yt.main() == 0
+    cmd = download.call_args.args[0]
+    assert option(cmd, "--limit-rate") == "2M"
+    assert option(cmd, "--merge-output-format") == "mp4"
+    assert option(cmd, "-f") == "bestvideo[height<=720]+bestaudio/best[height<=720]"
+    assert "--yes-playlist" in cmd and "--continue" in cmd
+    assert option(cmd, "--retries") == option(cmd, "--fragment-retries") == "10"
+    assert "--embed-subs" not in cmd and "--sponsorblock-remove" not in cmd
+
+
 @pytest.mark.parametrize("choice", ["", "1", "2", "3"])
 def test_audio_destination_and_formats(download, tmp_path, monkeypatch, feed_inputs, choice):
     folder = tmp_path / "My 音楽"

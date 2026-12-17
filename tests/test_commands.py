@@ -35,11 +35,31 @@ def test_original_does_not_need_tools():
     assert "--js-runtimes" not in cmd and "--ffmpeg-location" not in cmd
 
 
+@pytest.mark.parametrize("mode", list(DownloadMode))
+@pytest.mark.parametrize("limit", ["", "500K", "1.5M"])
+def test_transfer_options_for_all_modes(mode, limit):
+    job = replace(REQUEST, mode=mode, rate_limit=limit, container="mp4")
+    cmd = download_command(job, TOOLS, [])
+    assert cmd.count("--continue") == 1
+    for flag in ("--retries", "--fragment-retries"):
+        assert cmd.count(flag) == 1 and cmd[cmd.index(flag) + 1] == "10"
+    assert cmd.count("--limit-rate") == int(bool(limit))
+    if limit:
+        assert cmd[cmd.index("--limit-rate") + 1] == limit
+    if mode is DownloadMode.VIDEO:
+        assert cmd[cmd.index("--merge-output-format") + 1] == "mp4"
+    else:
+        assert "--merge-output-format" not in cmd
+    assert cmd[-1] == REQUEST.targets[0]
+
+
 @pytest.mark.parametrize("request_changes", [
     {"mode": DownloadMode.AUDIO_MP3, "quality": 720},
     {"mode": DownloadMode.AUDIO_BOTH, "sponsorblock": SponsorBlock.MARK},
     {"quality": 0},
     {"playlist": True, "targets": ("https://1", "https://2")},
+    {"container": "avi"}, {"rate_limit": "0K"}, {"rate_limit": "-2M"},
+    {"rate_limit": "500 KB/s"}, {"rate_limit": "--help"},
 ])
 def test_incompatible_options(request_changes):
     with pytest.raises(ValueError):

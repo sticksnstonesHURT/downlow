@@ -3,6 +3,7 @@ import os
 import stat
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -10,7 +11,7 @@ import pytest
 
 import yt
 from downlow import config, tools
-from downlow.models import CookieSettings
+from downlow.models import CookieSettings, Settings
 
 
 # ---------- Configuration Loading & Saving ----------
@@ -101,6 +102,46 @@ def test_save_cookie_browser_recovers_from_corrupt_file(isolated_config):
     config.save_cookie_browser("edge")
     saved = json.loads(cfg_file.read_text(encoding="utf-8"))
     assert saved == {"cookies_from_browser": "edge"}
+
+
+def test_extended_preferences_round_trip_without_migrating_legacy_files(isolated_config, tmp_path):
+    folder, path = isolated_config
+    folder.mkdir()
+    legacy = {
+        "video_dir": str(tmp_path / "video"), "music_dir": str(tmp_path / "music"),
+        "cookies_from_browser": "edge", "cookies_file": "", "other": {"nested": [True, 4]},
+    }
+    path.write_text(json.dumps(legacy), encoding="utf-8")
+    original = path.read_bytes()
+    initial = config.load_settings()
+    assert initial == Settings(tmp_path / "video", tmp_path / "music", CookieSettings("edge"))
+    assert path.read_bytes() == original
+    changed = replace(
+        initial, video_dir=tmp_path / "映画", music_dir=tmp_path / "音楽",
+        cookies=CookieSettings("brave", "my cookies.txt"), rate_limit="1.5M", container="mp4",
+        default_mode="audio_both", default_quality=720, default_subtitles="en",
+        default_sponsorblock="skip-sponsors",
+    )
+    config.save_settings(changed)
+    assert config.load_settings() == changed
+    config.save_cookie_browser("firefox")
+    assert config.load_settings() == replace(changed, cookies=CookieSettings("firefox", "my cookies.txt"))
+    assert json.loads(path.read_text(encoding="utf-8"))["other"] == legacy["other"]
+    config.save_settings(initial)
+    assert json.loads(path.read_text(encoding="utf-8"))["default_quality"] is None
+    assert config.load_settings() == initial
+
+
+@pytest.mark.parametrize("quality", [True, "1080", -1, 0, {}, 720.5])
+def test_invalid_optional_preferences_fall_back_independently(tmp_path, quality):
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({
+        "rate_limit": "bogus", "container": ["mp4"], "default_mode": "music",
+        "default_quality": quality, "default_subtitles": None, "default_sponsorblock": 123,
+        "video_dir": str(tmp_path), "cookies_from_browser": "Chrome",
+    }), encoding="utf-8")
+    settings = config.load_settings(path, {"YT_MUSIC_DIR": "override"})
+    assert settings == Settings(tmp_path, Path("override"), CookieSettings("chrome"))
 
 
 # ---------- Cookie Arguments ----------
@@ -230,12 +271,16 @@ def test_explicit_settings_are_independent_of_global_environment(tmp_path, monke
     assert config.load_settings(path, {}).video_dir == Path.home() / "Downloads" / "Youtube videos"
 
 
-def test_failed_replacement_preserves_config(isolated_config, monkeypatch):
+@pytest.mark.parametrize("all_preferences", [False, True])
+def test_failed_replacement_preserves_config(isolated_config, monkeypatch, all_preferences):
     folder, path = isolated_config
-    config.load_settings()
+    settings = config.load_settings()
     original = path.read_bytes()
     monkeypatch.setattr(Path, "replace", MagicMock(side_effect=PermissionError("busy")))
     with pytest.raises(PermissionError):
-        config.save_cookie_browser("edge")
+        if all_preferences:
+            config.save_settings(replace(settings, rate_limit="1M"))
+        else:
+            config.save_cookie_browser("edge")
     assert path.read_bytes() == original
     assert list(folder.iterdir()) == [path]

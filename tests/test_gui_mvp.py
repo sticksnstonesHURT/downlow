@@ -3,23 +3,27 @@ import json
 import threading
 import time
 from contextlib import contextmanager
+from dataclasses import replace
+from itertools import combinations
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
 
 pytest.importorskip("PySide6", reason="optional desktop dependencies are not installed")
 
-from PySide6.QtCore import QCoreApplication, QEvent, QObject, Qt, QTimer, Slot
-from PySide6.QtWidgets import QApplication, QDialogButtonBox, QFileDialog, QPushButton
+from PySide6.QtCore import QCoreApplication, QEvent, QMimeData, QObject, QPointF, QRect, Qt, QTimer, QUrl, Slot
+from PySide6.QtGui import QDesktopServices, QDragEnterEvent, QDropEvent, QGuiApplication
+from PySide6.QtWidgets import QApplication, QDialogButtonBox, QFileDialog, QFrame, QPushButton, QSizePolicy
 
 from downlow import (
     Cancelled, CompletedEvent, CookieSettings, DiagnosticEvent, DownloadEngine,
     DownloadError, DownloadMode, DownloadRequest, DownloadResult, DownloadStatus,
     ErrorCode, ErrorEvent, Inspection, InspectionError, ProgressEvent, SponsorBlock,
-    Stage, StageEvent, StartedEvent, SubtitleTrack, ToolSet, VideoMetadata, WarningEvent,
+    Stage, StageEvent, StartedEvent, SubtitleTrack, ToolSet, VideoMetadata, WarningEvent, load_settings,
 )
 from downlow.gui.controller import JobState, QueueController
-from downlow.gui.dialogs import CookieDialog, SubtitleDialog
+from downlow.gui.dialogs import CookieDialog, DetailsDialog, SettingsDialog, SubtitleDialog
 from downlow.gui.main_window import MainWindow
 from downlow.gui.worker import JobWorker
 from downlow.metadata import MetadataError
@@ -527,3 +531,333 @@ def test_stop_with_unanswered_cookie_dialog(window, controller, engine, action):
     assert not json.loads(controller.config_file.read_text(encoding="utf-8"))["cookies_from_browser"]
     if action == "window_close":
         assert not window.isVisible()
+
+
+def test_settings_browse_save_and_apply_to_inspected_video(window, controller, engine, monkeypatch, tmp_path):
+    video, music, cookies = tmp_path / "動画", tmp_path / "Music", tmp_path / "cookies.txt"
+    browse = Mock(side_effect=[str(video), str(music)])
+    pick_file = Mock(return_value=(str(cookies), "Text files (*.txt)"))
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", browse)
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", pick_file)
+    window.settings_button.click()
+    dialog = window.findChild(SettingsDialog)
+    assert dialog.isModal() and dialog.rate_limit.currentText() == "Unlimited"
+    for button in dialog.findChildren(QPushButton):
+        if button.text() == "Browse…":
+            button.click()
+    assert browse.call_count == 2
+    assert all(len(call.args) == 3 and not call.kwargs for call in browse.call_args_list)
+    assert len(pick_file.call_args.args) == 4 and not pick_file.call_args.kwargs
+    dialog.rate_limit.setEditText("1.5M")
+    dialog.container.setCurrentIndex(dialog.container.findData("mp4"))
+    dialog.quality.setCurrentIndex(dialog.quality.findData(1080))
+    dialog.subtitles.setCurrentIndex(dialog.subtitles.findData("en"))
+    dialog.sponsor.setCurrentIndex(dialog.sponsor.findData(SponsorBlock.SKIP.value))
+    dialog.browser.setCurrentIndex(dialog.browser.findData("edge"))
+    dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Save).click()
+    settings = load_settings(controller.config_file)
+    assert settings == controller.settings
+    assert (settings.video_dir, settings.music_dir) == (video, music)
+    assert settings.cookies == CookieSettings("edge", str(cookies))
+    assert not video.exists() and not music.exists()
+    assert window.folder.text() == str(video)
+    assert window.quality.currentData() == 1080 and window.subtitle_button.text() == "English"
+    assert window.sponsor.currentData() is SponsorBlock.SKIP
+
+    @contextmanager
+    def inspect(url, **kwargs):
+        metadata = replace(METADATA, title="The mountain • 雪")
+        yield Inspection(url, settings.cookies, metadata, tmp_path / "expired")
+
+    engine.inspect.side_effect = inspect
+    window.source.setText(URL)
+    window.inspect_button.click()
+    wait_for(lambda: not controller.busy)
+    assert window.quality.currentData() == 800  # The actual height for the 1080p label.
+    assert window.input_hint.text() == "The mountain • 雪"
+    window.add_button.click()
+    wait_for(lambda: not controller.busy)
+    request = engine.download.call_args.args[0]
+    assert request.rate_limit == "1.5M" and request.container == "mp4"
+    assert request.quality == 800 and request.subtitles == (TRACKS[1],)
+    assert request.destination == video and request.cookies == settings.cookies
+    assert window.activity.table.item(0, 0).text() == f"The mountain • 雪\n{URL}"
+
+
+def test_settings_validation_and_failed_write_keep_dialog_open(window, controller, monkeypatch):
+    initial = controller.settings
+    original = controller.config_file.read_bytes()
+    window.settings_button.click()
+    dialog = window.findChild(SettingsDialog)
+    dialog.rate_limit.setEditText("0M")
+    dialog.accept()
+    assert dialog.isVisible() and "positive" in dialog.error.text()
+    dialog.rate_limit.setCurrentText("500K")
+    dialog.video_dir.clear()
+    dialog.accept()
+    assert dialog.isVisible() and "folder" in dialog.error.text()
+    dialog.video_dir.setText(str(initial.video_dir))
+    monkeypatch.setattr("downlow.gui.controller.save_settings", Mock(side_effect=PermissionError("Read only")))
+    dialog.accept()
+    assert dialog.isVisible() and "Read only" in dialog.error.text()
+    dialog.reject()
+    assert controller.settings == initial and controller.config_file.read_bytes() == original
+
+
+def test_audio_defaults_and_temporary_environment_override(controller, engine, tmp_path, monkeypatch):
+    override = tmp_path / "session"
+    monkeypatch.setenv("YT_MUSIC_DIR", str(override))
+    saved = replace(controller.settings, default_mode="audio_mp3", default_quality=720,
+                    default_subtitles="en", default_sponsorblock="clean", rate_limit="250K")
+    controller.save_preferences(saved)
+    view = MainWindow(controller)
+    try:
+        assert view.mode.currentData() is DownloadMode.AUDIO_MP3
+        assert view.folder.text() == str(override) and not view.quality.isEnabled()
+        assert controller.preferences() == saved
+        view.source.setText(URL)
+        view.add_button.click()
+        wait_for(lambda: not controller.busy)
+        request = engine.download.call_args.args[0]
+        assert request.destination == override and request.rate_limit == "250K"
+        assert request.mode is DownloadMode.AUDIO_MP3 and request.sponsorblock is SponsorBlock.NONE
+        assert request.quality is None and not request.subtitles
+    finally:
+        view.close()
+        view.deleteLater()
+
+
+def test_progress_burst_coalesces_and_flushes_before_stage(controller, engine, tmp_path):
+    emitted = threading.Event()
+    resume = threading.Event()
+    updates = []
+
+    def download(request, *, emit, job_id, **kwargs):
+        emit(StartedEvent(job_id))
+        for value in range(5000):
+            emit(ProgressEvent(job_id, value, 6000, None, None, None, None))
+        emitted.set()
+        assert resume.wait(5)
+        emit(ProgressEvent(job_id, 5500, 6000, None, None, None, None))
+        emit(StageEvent(job_id, Stage.POSTPROCESSING))
+        return SUCCESS
+
+    engine.download.side_effect = download
+    controller.job_changed.connect(lambda job: updates.append(
+        (job.state, job.progress.downloaded_bytes if job.progress else None)
+    ))
+    key = controller.enqueue(DownloadRequest((URL,), tmp_path))
+    try:
+        # Don't pump Qt until all 5,000 samples have arrived on the worker.
+        assert emitted.wait(5)
+        wait_for(lambda: controller.jobs[key].progress is not None)
+        assert updates == [(JobState.QUEUED, None), (JobState.DOWNLOADING, None), (JobState.DOWNLOADING, 4999)]
+    finally:
+        resume.set()
+    wait_for(lambda: not controller.busy)
+    assert updates[-3:] == [
+        (JobState.DOWNLOADING, 5500), (JobState.POSTPROCESSING, 5500), (JobState.COMPLETED, 5500),
+    ]
+
+
+@pytest.mark.parametrize("width,height", [(1920, 1080), (2560, 1440), (3840, 2160), (960, 540)])
+def test_screen_sizing_and_minimum_layout(controller, app, monkeypatch, width, height):
+    screen = Mock()
+    screen.availableGeometry.return_value = QRect(0, 0, width, height)
+    monkeypatch.setattr(QGuiApplication, "primaryScreen", lambda: screen)
+    view = MainWindow(controller)
+    try:
+        view.show()
+        app.processEvents()
+        assert view.width() == max(view.minimumWidth(), min(round(width * 0.60), 1320))
+        assert view.height() == max(view.minimumHeight(), min(round(height * 0.72), 900))
+        panel = view.findChild(QFrame, "panel")
+        assert panel.sizePolicy().verticalPolicy() == QSizePolicy.Policy.Fixed
+        initial = panel.height()
+        view.resize(view.minimumSize())
+        app.processEvents()
+        assert panel.height() == initial
+        view._notice("Long error message " * 100)
+        app.processEvents()
+        controls = (view.source, view.paste_button, view.inspect_button, view.add_button, view.mode,
+                    view.quality, view.subtitle_button, view.sponsor, view.playlist, view.folder,
+                    view.browse_button, view.message)
+        assert all(panel.rect().contains(item.geometry()) for item in controls)
+        assert all(not a.geometry().intersects(b.geometry()) for a, b in combinations(controls, 2))
+        assert panel.geometry().bottom() < view.activity.geometry().top()
+    finally:
+        view.close()
+        view.deleteLater()
+
+
+def test_retry_details_open_and_clear(window, controller, engine, app, tmp_path, monkeypatch):
+    output = tmp_path / "日本語" / "film.mp4"
+    failed = DownloadError(ErrorCode.DOWNLOAD_FAILED, "Connection lost", 5)
+
+    def download(request, *, job_id, emit, **kwargs):
+        if engine.download.call_count == 1:
+            for n in range(150):
+                emit(DiagnosticEvent(job_id, f"attempt-{n} " + "x" * 800, True))
+            emit(DiagnosticEvent(job_id, "Cookie: private-session", True))
+            emit(DiagnosticEvent(job_id, "Error retrieving https://example.invalid/path?token=private", True))
+            return DownloadResult(DownloadStatus.FAILED, 5, failed)
+        return DownloadResult(DownloadStatus.SUCCESS, 0, output_files=(output,))
+
+    engine.download.side_effect = download
+    original = DownloadRequest((URL,), tmp_path, rate_limit="2M", container="mp4")
+    key = controller.enqueue(original, title="Test film")
+    wait_for(lambda: not controller.busy)
+    table = window.activity.table
+    actions = table.cellWidget(0, 5)
+    assert actions.retry.isVisible() and actions.details.isVisible() and not actions.cancel.isVisible()
+    assert len(controller.jobs[key].diagnostics) <= 16384
+    actions.details.click()
+    dialog = window.findChild(DetailsDialog)
+    text = dialog.report.toPlainText()
+    assert "Connection lost" in text and "Error retrieving" in text and "private" not in text
+    next(b for b in dialog.findChildren(QPushButton) if b.text() == "Copy").click()
+    assert app.clipboard().text() == text
+    dialog.reject()
+    controller.set_output_dir(DownloadMode.VIDEO, tmp_path / "new location")
+    actions.retry.click()
+    wait_for(lambda: not controller.busy)
+    assert table.rowCount() == 2 and table.item(1, 0).text().startswith("Test film")
+    assert engine.download.call_args.args[0] == original
+    assert engine.download.call_args.kwargs["cancel"] is not engine.download.call_args_list[0].kwargs["cancel"]
+    assert controller.jobs[key].state is JobState.FAILED
+    opened = Mock(return_value=True)
+    monkeypatch.setattr(QDesktopServices, "openUrl", opened)
+    table.cellWidget(1, 5).open_file.click()
+    table.cellWidget(1, 5).folder.click()
+    assert [Path(call.args[0].toLocalFile()) for call in opened.call_args_list] == [output, output.parent]
+    window.activity.clear_button.click()
+    assert not controller.jobs and table.rowCount() == 0 and not window.activity.rows
+    assert window.activity.stack.currentIndex() == 0 and not window.activity.clear_button.isEnabled()
+
+
+def test_clear_keeps_active_and_queued_actions_bound_to_job_ids(window, controller, engine, tmp_path):
+    running = threading.Event()
+
+    def download(request, *, cancel, **kwargs):
+        if engine.download.call_count == 2:
+            running.set()
+            assert cancel.wait(5)
+            return CANCELLED
+        return SUCCESS
+
+    engine.download.side_effect = download
+    first, active, pending = [
+        controller.enqueue(DownloadRequest((URL,), tmp_path / str(i))) for i in range(3)
+    ]
+    wait_for(running.is_set)
+    table = window.activity.table
+    assert table.rowCount() == 3 and not table.cellWidget(0, 5).open_file.isVisible()
+    window.activity.clear_button.click()
+    assert first not in controller.jobs and window.activity.rows == {active: 0, pending: 1}
+    table.cellWidget(1, 5).cancel.click()
+    assert controller.jobs[pending].state is JobState.CANCELLED
+    table.cellWidget(1, 5).retry.click()
+    table.cellWidget(0, 5).cancel.click()
+    wait_for(lambda: not controller.busy)
+    assert [job.state for job in controller.jobs.values()] == [
+        JobState.CANCELLED, JobState.CANCELLED, JobState.COMPLETED,
+    ]
+    assert engine.download.call_args.args[0] == controller.jobs[pending].request
+
+
+def test_clear_on_completion_before_thread_finishes(window, controller, engine, tmp_path):
+    completed = []
+
+    def clear(job):
+        if job.result:
+            completed.append(job.job_id)
+            window.activity.clear_button.click()
+
+    controller.job_changed.connect(clear)
+    keys = [controller.enqueue(DownloadRequest((url,), tmp_path)) for url in (URL, OTHER)]
+    wait_for(lambda: not controller.busy)
+    assert completed == keys and engine.download.call_count == 2
+    assert not controller.jobs and not window.activity.rows
+
+
+def test_cancel_inspection_from_input_bar(window, engine, controller):
+    entered = threading.Event()
+
+    def inspect(url, *, cancel, **kwargs):
+        entered.set()
+        assert cancel.wait(5)
+        raise Cancelled
+
+    engine.inspect.side_effect = inspect
+    window.source.setText(URL)
+    window.inspect_button.click()
+    wait_for(entered.is_set)
+    assert window.inspect_button.text() == "Cancel"
+    window.inspect_button.click()
+    wait_for(lambda: not controller.busy)
+    assert window.activity.table.rowCount() == 0
+    assert window.input_hint.text() == "Inspection cancelled"
+    assert window.add_button.isEnabled() and window.inspect_button.text() == "Inspect"
+
+
+def drop_urls(app, source, urls):
+    data = QMimeData()
+    data.setUrls(urls)
+    args = (QPointF(10, 10), Qt.DropAction.CopyAction, data, Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier)
+    enter = QDragEnterEvent(*args)
+    app.sendEvent(source, enter)
+    if not enter.isAccepted():
+        return False
+    drop = QDropEvent(*args)
+    app.sendEvent(source, drop)
+    return drop.isAccepted()
+
+
+def test_drop_urls_and_list_file_then_recheck_on_submit(window, app, tmp_path, controller, engine):
+    assert drop_urls(app, window.source, [QUrl(URL), QUrl(OTHER), QUrl(URL)])
+    wait_for(lambda: window.input_hint.text() == "3 links detected")
+    assert window.source.text() == f"{URL} {OTHER} {URL}"
+    invalid = QUrl.fromLocalFile(str(tmp_path / "not-a-list.mp4"))
+    assert not drop_urls(app, window.source, [invalid])
+    links = tmp_path / "My links 音楽.txt"
+    links.write_text(f"# note\n{URL}\ninvalid\n{OTHER}\n", encoding="utf-8")
+    assert drop_urls(app, window.source, [QUrl.fromLocalFile(str(links))])
+    wait_for(lambda: window.input_hint.text() == "2 links detected")
+    links.write_text(OTHER, encoding="utf-8")
+    window.add_button.click()
+    wait_for(lambda: engine.download.called and not controller.busy)
+    assert engine.download.call_args.args[0].targets == (OTHER,)
+    assert window.input_hint.text() == ""
+
+
+@pytest.mark.parametrize("action", ["edit", "close", "change_mode"])
+def test_late_file_read_cannot_start_a_stale_job(window, controller, engine, monkeypatch, action):
+    entered = threading.Event()
+    release = threading.Event()
+    owner = threading.get_ident()
+    seen = []
+
+    def parse(text):
+        assert threading.get_ident() != owner
+        entered.set()
+        assert release.wait(5)
+        return (URL,), None
+
+    monkeypatch.setattr("downlow.gui.source.parse_targets", parse)
+    window.source._reader.resolved.connect(lambda *args: seen.append(args), Qt.ConnectionType.QueuedConnection)
+    window.source.setText("list.txt")
+    window.inspect_button.click()
+    try:
+        wait_for(entered.is_set)
+        if action == "edit":
+            window.source.setText(OTHER)
+        elif action == "change_mode":
+            window.mode.setCurrentIndex(1)
+        else:
+            window.close()
+    finally:
+        release.set()
+    wait_for(lambda: bool(seen))
+    assert not controller.jobs
+    engine.inspect.assert_not_called()

@@ -27,6 +27,12 @@ def test_exact_height_overrides_label():
     assert data.resolve_height(1080) == 1080
 
 
+def test_title_is_optional_plain_text():
+    assert parse_metadata({"title": "  Film · 東京  "}).title == "Film · 東京"
+    for data in ({}, {"title": None}, {"title": ["bad"]}):
+        assert parse_metadata(data).title == ""
+
+
 @pytest.mark.parametrize("manual,automatic,expected", [
     ({"en": [{"name": "English"}]}, {"en": []}, (SubtitleTrack("en", False, "English"),)),
     ({"live_chat": []}, {"es": [], "en": []}, (SubtitleTrack("en", True, "en"),)),

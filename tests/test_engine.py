@@ -89,6 +89,7 @@ def fetch_info(cmd, **kwargs):
 
 
 def test_retry_once_discards_cache_and_keeps_one_result(job, monkeypatch):
+    job = replace(job, container="mp4", rate_limit="2M")
     monkeypatch.setattr("downlow.metadata.run_process", fetch_info)
     run = Mock(return_value=(3, "HTTP Error 429"))
     monkeypatch.setattr("downlow.engine.run_download", run)
@@ -101,6 +102,11 @@ def test_retry_once_discards_cache_and_keeps_one_result(job, monkeypatch):
     assert "--load-info-json" not in run.call_args.args[0]
     assert run.call_args.args[0][-3:] == ["--cookies-from-browser", "firefox", URL]
     assert run.call_count == 2 and retry.call_count == 1
+    for call in run.call_args_list:
+        command = call.args[0]
+        assert command[command.index("--limit-rate") + 1] == "2M"
+        assert command[command.index("--merge-output-format") + 1] == "mp4"
+        assert "--continue" in command and "--fragment-retries" in command
     assert retry.call_args.args[0].retryable
     assert result.error.code is ErrorCode.RATE_LIMITED and not result.error.retryable
     assert_completion(events, result)
