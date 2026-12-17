@@ -120,16 +120,43 @@ def test_extended_preferences_round_trip_without_migrating_legacy_files(isolated
         initial, video_dir=tmp_path / "映画", music_dir=tmp_path / "音楽",
         cookies=CookieSettings("brave", "my cookies.txt"), rate_limit="1.5M", container="mp4",
         default_mode="audio_both", default_quality=720, default_subtitles="en",
-        default_sponsorblock="skip-sponsors",
+        default_sponsorblock="skip-sponsors", ui_scale="150",
     )
     config.save_settings(changed)
     assert config.load_settings() == changed
+    assert json.loads(path.read_text(encoding="utf-8"))["ui_scale"] == "150"
     config.save_cookie_browser("firefox")
     assert config.load_settings() == replace(changed, cookies=CookieSettings("firefox", "my cookies.txt"))
     assert json.loads(path.read_text(encoding="utf-8"))["other"] == legacy["other"]
     config.save_settings(initial)
     assert json.loads(path.read_text(encoding="utf-8"))["default_quality"] is None
     assert config.load_settings() == initial
+
+
+@pytest.mark.parametrize("scale", ["auto", "100", "125", "150", "175", "200", "bad", "0", 150, None])
+def test_ui_scale_validation_and_startup_environment(isolated_config, monkeypatch, scale):
+    import downlow_gui
+
+    folder, path = isolated_config
+    folder.mkdir()
+    path.write_text(json.dumps({"ui_scale": scale}), encoding="utf-8")
+    expected = scale if scale in ("100", "125", "150", "175", "200") else "auto"
+    assert config.load_settings().ui_scale == expected
+    monkeypatch.setattr(downlow_gui.os, "environ", os.environ.copy())
+    os.environ.pop("QT_SCALE_FACTOR", None)
+    downlow_gui._apply_ui_scale()
+    assert os.environ.get("QT_SCALE_FACTOR") == (None if expected == "auto" else str(int(expected) / 100))
+
+
+def test_external_ui_scale_takes_precedence(monkeypatch):
+    import downlow_gui
+
+    monkeypatch.setenv("QT_SCALE_FACTOR", "1.3")
+    load = MagicMock()
+    monkeypatch.setattr(downlow_gui, "load_settings", load)
+    downlow_gui._apply_ui_scale()
+    load.assert_not_called()
+    assert os.environ["QT_SCALE_FACTOR"] == "1.3"
 
 
 @pytest.mark.parametrize("quality", [True, "1080", -1, 0, {}, 720.5])

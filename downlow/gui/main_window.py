@@ -33,10 +33,10 @@ class MainWindow(QMainWindow):
         self.setMinimumSize(800, 500)
         # Qt reports logical pixels, including on monitors with fractional scaling.
         screen = QGuiApplication.primaryScreen()
+        initial = QSize(1040, 700)
         if screen:
-            available = screen.availableGeometry()
-            initial = QSize(round(available.width() * 0.60), round(available.height() * 0.72))
-            self.resize(initial.boundedTo(QSize(1320, 900)).expandedTo(self.minimumSize()))
+            initial = initial.boundedTo(screen.availableGeometry().size() * 0.85)
+        self.resize(initial.expandedTo(self.minimumSize()))
         apply_theme(self)
 
         root = QWidget()

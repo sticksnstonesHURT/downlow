@@ -669,8 +669,8 @@ def test_screen_sizing_and_minimum_layout(controller, app, monkeypatch, width, h
     try:
         view.show()
         app.processEvents()
-        assert view.width() == max(view.minimumWidth(), min(round(width * 0.60), 1320))
-        assert view.height() == max(view.minimumHeight(), min(round(height * 0.72), 900))
+        assert view.width() == max(view.minimumWidth(), min(round(width * 0.85), 1040))
+        assert view.height() == max(view.minimumHeight(), min(round(height * 0.85), 700))
         panel = view.findChild(QFrame, "panel")
         assert panel.sizePolicy().verticalPolicy() == QSizePolicy.Policy.Fixed
         initial = panel.height()

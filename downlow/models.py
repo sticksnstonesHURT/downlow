@@ -21,6 +21,7 @@ class Settings:
     default_quality: int | None = None
     default_subtitles: str = "off"
     default_sponsorblock: str = "none"
+    ui_scale: str = "auto"
 
 
 @dataclass(frozen=True, slots=True)

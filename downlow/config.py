@@ -11,6 +11,7 @@ from .models import CookieSettings, DownloadMode, Settings, SponsorBlock
 
 VALID_BROWSERS = ("firefox", "chrome", "edge", "brave", "opera", "vivaldi", "chromium", "safari")
 VIDEO_CONTAINERS = ("mkv", "mp4")
+UI_SCALES = ("auto", "100", "125", "150", "175", "200")
 _lock = Lock()
 
 
@@ -102,6 +103,7 @@ def load_settings(
         default_quality=quality if type(quality) is int and quality > 0 else None,
         default_subtitles=choice("default_subtitles", ("off", "en"), "off"),
         default_sponsorblock=choice("default_sponsorblock", tuple(p.value for p in SponsorBlock), "none"),
+        ui_scale=choice("ui_scale", UI_SCALES, "auto"),
     )
 
 
@@ -134,6 +136,7 @@ def save_settings(settings: Settings, config_file: Path | None = None) -> None:
         "default_quality": settings.default_quality,
         "default_subtitles": settings.default_subtitles,
         "default_sponsorblock": settings.default_sponsorblock,
+        "ui_scale": settings.ui_scale if settings.ui_scale in UI_SCALES else "auto",
     })
 
 

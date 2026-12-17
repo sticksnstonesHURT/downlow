@@ -30,6 +30,7 @@ class SettingsDialog(QDialog):
         super().__init__(parent)
         self.controller = controller
         settings = controller.preferences()
+        self.ui_scale = settings.ui_scale
         self.setWindowTitle("Settings")
         self.setMinimumWidth(640)
         layout = QVBoxLayout(self)
@@ -141,6 +142,7 @@ class SettingsDialog(QDialog):
                 rate_limit=limit, container=self.container.currentData(),
                 default_mode=self.mode.currentData(), default_quality=self.quality.currentData(),
                 default_subtitles=self.subtitles.currentData(), default_sponsorblock=self.sponsor.currentData(),
+                ui_scale=self.ui_scale,
             ))
         except (ValueError, RuntimeError, OSError) as exc:
             self.error.setText(str(exc))
