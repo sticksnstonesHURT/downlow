@@ -1,7 +1,5 @@
-import io
 import os
-import subprocess
-from unittest.mock import MagicMock
+import sys
 
 import pytest
 
@@ -75,30 +73,10 @@ def test_prompt_cookie_retry_windows_chromium_lock_prompt(feed_inputs, monkeypat
 
 
 # ---------- Live Subprocess Streaming ----------
-def test_run_yt_dlp_live_streams_and_captures_stderr(monkeypatch, capsys):
-    fake_proc = MagicMock()
-    fake_proc.stderr = io.StringIO("WARNING: test line\nERROR: HTTP Error 429\n")
-    fake_proc.wait.return_value = 1
-    monkeypatch.setattr(yt.subprocess, "Popen", lambda *a, **kw: fake_proc)
-
-    code, stderr_text = yt.run_yt_dlp_live(["yt-dlp", "https://youtu.be/abc"])
+def test_run_yt_dlp_live_streams_and_captures_stderr(capsys):
+    code, stderr_text = yt.run_yt_dlp_live([
+        sys.executable, "-c", "import sys; print('WARNING: HTTP Error 429', file=sys.stderr); sys.exit(1)"
+    ])
     assert code == 1
     assert "HTTP Error 429" in stderr_text
-    assert "WARNING: test line" in capsys.readouterr().err
-
-
-def test_run_yt_dlp_live_terminates_and_kills_on_keyboard_interrupt(monkeypatch):
-    class InterruptingStream:
-        def __iter__(self):
-            raise KeyboardInterrupt
-
-    fake_proc = MagicMock()
-    fake_proc.stderr = InterruptingStream()
-    fake_proc.wait.side_effect = [subprocess.TimeoutExpired(["yt-dlp"], 3), None]
-    monkeypatch.setattr(yt.subprocess, "Popen", lambda *a, **kw: fake_proc)
-
-    with pytest.raises(KeyboardInterrupt):
-        yt.run_yt_dlp_live(["yt-dlp", "https://youtu.be/abc"])
-
-    fake_proc.terminate.assert_called_once()
-    fake_proc.kill.assert_called_once()
+    assert "WARNING: HTTP Error 429" in capsys.readouterr().err

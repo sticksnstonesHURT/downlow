@@ -11,6 +11,7 @@ from downlow.models import DownloadMode, DownloadRequest, SponsorBlock, Subtitle
 from downlow.targets import TargetKind, classify, parse_targets as read_targets
 from downlow.config import VALID_BROWSERS, config_path, get_cookie_args, load_settings, save_cookie_browser
 from downlow.metadata import MetadataError, inspect_video
+from downlow.runner import run_process
 from downlow.tools import discover_tools
 
 # Enable ANSI colors on Windows terminals
@@ -47,33 +48,15 @@ def warn(message: str) -> None:
 
 
 def run_yt_dlp_live(cmd: list[str]) -> tuple[int, str]:
-    """Run yt-dlp with live terminal output while capturing stderr for error inspection."""
-    stderr_lines: list[str] = []
-    proc = subprocess.Popen(
-        cmd,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
-    try:
-        if proc.stderr is not None:
-            for line in proc.stderr:
-                sys.stderr.write(line)
-                sys.stderr.flush()
-                stderr_lines.append(line)
-        return proc.wait(), "".join(stderr_lines)
-    except KeyboardInterrupt:
-        proc.terminate()
-        try:
-            proc.wait(timeout=3)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
-        raise
+    def render(line: str, stderr: bool) -> None:
+        stream = sys.stderr if stderr else sys.stdout
+        stream.write(line)
+        stream.flush()
+
+    result = run_process(cmd, on_line=render)
+    return result.returncode, result.stderr
 
 
-# ---------- Config & Settings ----------
 def is_bot_or_rate_limit(output: str) -> bool:
     """Detect YouTube anti-bot or HTTP 429 rate-limit errors."""
     text = output.lower()

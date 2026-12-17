@@ -7,8 +7,10 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from threading import Event
 
 from .models import Resolution, SubtitleTrack, ToolSet, VideoMetadata
+from .runner import run_process
 from .targets import classify
 from .tools import get_js_runtime_args
 
@@ -87,7 +89,9 @@ def parse_metadata(info: object) -> VideoMetadata:
 
 
 @contextmanager
-def inspect_video(url: str, tools: ToolSet, cookie_args: list[str]) -> Iterator[Inspection]:
+def inspect_video(
+    url: str, tools: ToolSet, cookie_args: list[str], *, cancel: Event | None = None,
+) -> Iterator[Inspection]:
     classify((url,))
     if not tools.yt_dlp:
         raise FileNotFoundError("yt-dlp not found.")
@@ -100,9 +104,7 @@ def inspect_video(url: str, tools: ToolSet, cookie_args: list[str]) -> Iterator[
             *get_js_runtime_args(tools.deno), *cookie_args, url,
         ]
         try:
-            fetch = subprocess.run(
-                command, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
-            )
+            fetch = run_process(command, timeout=60, cancel=cancel)
         except subprocess.TimeoutExpired as exc:
             raise MetadataError("Fetching video metadata timed out after 60 seconds.") from exc
         if fetch.returncode or not path.is_file():

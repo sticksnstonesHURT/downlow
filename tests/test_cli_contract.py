@@ -93,7 +93,7 @@ def test_inspection_early_exit(download, monkeypatch, feed_inputs, failure):
             path.write_text("{}", encoding="utf-8")
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
-    monkeypatch.setattr(yt.subprocess, "run", fetch)
+    monkeypatch.setattr("downlow.metadata.run_process", fetch)
     feed_inputs(["1", "0"])
     if failure == "cancel":
         monkeypatch.setattr("builtins.input", Mock(side_effect=["1", KeyboardInterrupt]))
@@ -114,7 +114,7 @@ def test_single_video_subtitles_and_default_name(download, monkeypatch, feed_inp
         Path(option(cmd, "-o") + ".info.json").write_text(json.dumps(data), encoding="utf-8")
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
-    monkeypatch.setattr(yt.subprocess, "run", fetch)
+    monkeypatch.setattr("downlow.metadata.run_process", fetch)
     feed_inputs(["", "", "y", "2,1,2", ""])
     assert yt.main() == 0
     cmd = download.call_args.args[0]

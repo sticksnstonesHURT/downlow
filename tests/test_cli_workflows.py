@@ -198,7 +198,7 @@ def test_single_video_inspector_subtitles_and_temp_cleanup(isolated_config, fake
         Path(f"{out_base}.info.json").write_text(json.dumps(info_payload), encoding="utf-8")
         return MagicMock(returncode=0, stdout="", stderr="")
 
-    monkeypatch.setattr(yt.subprocess, "run", fake_fetch)
+    monkeypatch.setattr("downlow.metadata.run_process", fake_fetch)
     mock_live = MagicMock(return_value=(0, ""))
     monkeypatch.setattr(yt, "run_yt_dlp_live", mock_live)
 
@@ -238,7 +238,7 @@ def test_playlist_watch_url_default_choice_uses_single_video_mode_and_label_map(
         Path(f"{out_base}.info.json").write_text(json.dumps(info_payload), encoding="utf-8")
         return MagicMock(returncode=0, stdout="", stderr="")
 
-    monkeypatch.setattr(yt.subprocess, "run", fake_fetch)
+    monkeypatch.setattr("downlow.metadata.run_process", fake_fetch)
     mock_live = MagicMock(return_value=(0, ""))
     monkeypatch.setattr(yt, "run_yt_dlp_live", mock_live)
 
@@ -266,7 +266,7 @@ def test_single_video_malformed_metadata_cleans_up_temp_dir(
         Path(f"{out_base}.info.json").write_bytes(raw_bytes)
         return MagicMock(returncode=0, stdout="", stderr="")
 
-    monkeypatch.setattr(yt.subprocess, "run", fake_fetch)
+    monkeypatch.setattr("downlow.metadata.run_process", fake_fetch)
     feed_inputs(["1"])
 
     assert yt.main() == 1
@@ -299,7 +299,7 @@ def test_single_video_metadata_fetch_retries_on_bot_error_and_saves_browser(
         Path(f"{out_base}.info.json").write_text(json.dumps(info_payload), encoding="utf-8")
         return MagicMock(returncode=0, stdout="", stderr="")
 
-    monkeypatch.setattr(yt.subprocess, "run", fake_fetch)
+    monkeypatch.setattr("downlow.metadata.run_process", fake_fetch)
     mock_live = MagicMock(return_value=(0, ""))
     monkeypatch.setattr(yt, "run_yt_dlp_live", mock_live)
 
@@ -340,7 +340,7 @@ def test_single_video_download_cookie_retry_removes_load_info_json(
         )
         return MagicMock(returncode=0, stdout="", stderr="")
 
-    monkeypatch.setattr(yt.subprocess, "run", fake_fetch)
+    monkeypatch.setattr("downlow.metadata.run_process", fake_fetch)
 
     mock_live = MagicMock(side_effect=[
         (1, "ERROR: HTTP Error 429: Too Many Requests"),

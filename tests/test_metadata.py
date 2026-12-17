@@ -43,7 +43,7 @@ def test_inspection_context_owns_cache(monkeypatch):
         Path(cmd[cmd.index("-o") + 1] + ".info.json").write_text("{}", encoding="utf-8")
         return subprocess.CompletedProcess(cmd, 0)
 
-    monkeypatch.setattr(subprocess, "run", fetch)
+    monkeypatch.setattr("downlow.metadata.run_process", fetch)
     with inspect_video("https://x", ToolSet("yt-dlp", deno="deno"), ["--cookies-from-browser", "firefox"]) as item:
         assert item.path.is_file() and item.metadata.resolutions == ()
     assert not item.path.parent.exists()
