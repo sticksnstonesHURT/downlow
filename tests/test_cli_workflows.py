@@ -53,7 +53,7 @@ def test_interactive_clipboard_success_runs_download(isolated_config, fake_tools
     # Enter for clipboard, type=2 (audio), format=2 (best original), sponsorblock=0
     feed_inputs(["", "2", "2", "0"])
     mock_live = MagicMock(return_value=(0, ""))
-    monkeypatch.setattr(yt, "run_yt_dlp_live", mock_live)
+    monkeypatch.setattr("downlow.engine.run_download", mock_live)
 
     assert yt.main() == 0
     cmd = mock_live.call_args[0][0]
@@ -66,7 +66,7 @@ def test_audio_mp3_and_sponsorblock_deep_clean(isolated_config, fake_tools, feed
     # type=2 (audio), format=1 (mp3), sponsorblock=1 (invalid for audio), then 3 (deep-clean)
     feed_inputs(["2", "1", "1", "3"])
     mock_live = MagicMock(return_value=(0, ""))
-    monkeypatch.setattr(yt, "run_yt_dlp_live", mock_live)
+    monkeypatch.setattr("downlow.engine.run_download", mock_live)
 
     assert yt.main() == 0
     cmd = mock_live.call_args[0][0]
@@ -82,7 +82,7 @@ def test_audio_keep_original_and_mp3_uses_k_flag(isolated_config, fake_tools, fe
     # type=2 (audio), format=3 (keep original + mp3), sponsorblock=0
     feed_inputs(["2", "3", "0"])
     mock_live = MagicMock(return_value=(0, ""))
-    monkeypatch.setattr(yt, "run_yt_dlp_live", mock_live)
+    monkeypatch.setattr("downlow.engine.run_download", mock_live)
 
     assert yt.main() == 0
     cmd = mock_live.call_args[0][0]
@@ -104,7 +104,7 @@ def test_audio_best_original_without_ffmpeg_uses_strict_bestaudio(isolated_confi
     # type=2 (audio), format=2 (best original); no SponsorBlock prompt because ffmpeg is absent
     feed_inputs(["2", "2"])
     mock_live = MagicMock(return_value=(0, ""))
-    monkeypatch.setattr(yt, "run_yt_dlp_live", mock_live)
+    monkeypatch.setattr("downlow.engine.run_download", mock_live)
 
     assert yt.main() == 0
     cmd = mock_live.call_args[0][0]
@@ -127,7 +127,7 @@ def test_playlist_watch_url_choice_and_batch_subs(isolated_config, fake_tools, f
     # playlist choice=2 (whole playlist), type=1 (video), quality=720p, subs=y, sponsorblock=1 (clean)
     feed_inputs(["2", "1", "720p", "y", "1"])
     mock_live = MagicMock(return_value=(0, ""))
-    monkeypatch.setattr(yt, "run_yt_dlp_live", mock_live)
+    monkeypatch.setattr("downlow.engine.run_download", mock_live)
 
     assert yt.main() == 0
     cmd = mock_live.call_args[0][0]
@@ -143,7 +143,7 @@ def test_batch_multiple_urls_workflow(isolated_config, fake_tools, feed_inputs, 
     # type=1 (video), quality=1080p, subs=n, sponsorblock=0
     feed_inputs(["1", "1080p", "n", "0"])
     mock_live = MagicMock(return_value=(0, ""))
-    monkeypatch.setattr(yt, "run_yt_dlp_live", mock_live)
+    monkeypatch.setattr("downlow.engine.run_download", mock_live)
 
     assert yt.main() == 0
     cmd = mock_live.call_args[0][0]
@@ -164,7 +164,7 @@ def test_video_invalid_resolution_returns_one(isolated_config, fake_tools, feed_
 def test_playlist_partial_failure_skips_cookie_retry(isolated_config, fake_tools, feed_inputs, monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", ["yt", "https://www.youtube.com/playlist?list=PL123"])
     feed_inputs(["2", "2", "0"])
-    monkeypatch.setattr(yt, "run_yt_dlp_live", MagicMock(return_value=(1, "ERROR: HTTP Error 429")))
+    monkeypatch.setattr("downlow.engine.run_download", MagicMock(return_value=(1, "ERROR: HTTP Error 429")))
 
     with patch.object(yt, "prompt_cookie_retry") as mock_retry:
         assert yt.main() == 1
@@ -200,7 +200,7 @@ def test_single_video_inspector_subtitles_and_temp_cleanup(isolated_config, fake
 
     monkeypatch.setattr("downlow.metadata.run_process", fake_fetch)
     mock_live = MagicMock(return_value=(0, ""))
-    monkeypatch.setattr(yt, "run_yt_dlp_live", mock_live)
+    monkeypatch.setattr("downlow.engine.run_download", mock_live)
 
     # type=1 (video), quality=1080, check subs=y, invalid sub="99", valid sub="1,2", sponsorblock=0
     feed_inputs(["1", "1080", "y", "99", "1,2", "0"])
@@ -240,7 +240,7 @@ def test_playlist_watch_url_default_choice_uses_single_video_mode_and_label_map(
 
     monkeypatch.setattr("downlow.metadata.run_process", fake_fetch)
     mock_live = MagicMock(return_value=(0, ""))
-    monkeypatch.setattr(yt, "run_yt_dlp_live", mock_live)
+    monkeypatch.setattr("downlow.engine.run_download", mock_live)
 
     # playlist choice="" (default: just this video), type=1 (video), quality="1080" (maps to height 800), subs=n, sb=0
     feed_inputs(["", "1", "1080", "n", "0"])
@@ -301,7 +301,7 @@ def test_single_video_metadata_fetch_retries_on_bot_error_and_saves_browser(
 
     monkeypatch.setattr("downlow.metadata.run_process", fake_fetch)
     mock_live = MagicMock(return_value=(0, ""))
-    monkeypatch.setattr(yt, "run_yt_dlp_live", mock_live)
+    monkeypatch.setattr("downlow.engine.run_download", mock_live)
 
     # type=1 (video), retry browser=firefox, quality=best, subs=n, sponsorblock=0, save browser=y
     feed_inputs(["1", "firefox", "", "n", "0", "y"])
@@ -346,7 +346,7 @@ def test_single_video_download_cookie_retry_removes_load_info_json(
         (1, "ERROR: HTTP Error 429: Too Many Requests"),
         (0, ""),
     ])
-    monkeypatch.setattr(yt, "run_yt_dlp_live", mock_live)
+    monkeypatch.setattr("downlow.engine.run_download", mock_live)
 
     # type=1 (video), quality=best, subs=n, sponsorblock=0,
     # retry browser=firefox, save browser=y
@@ -380,7 +380,7 @@ def test_single_video_download_retries_on_429_and_saves_browser(isolated_config,
         (1, "ERROR: HTTP Error 429: Too Many Requests"),
         (0, ""),
     ])
-    monkeypatch.setattr(yt, "run_yt_dlp_live", mock_live)
+    monkeypatch.setattr("downlow.engine.run_download", mock_live)
 
     assert yt.main() == 0
     assert mock_live.call_count == 2
@@ -393,7 +393,7 @@ def test_single_video_download_retries_on_429_and_saves_browser(isolated_config,
 def test_single_video_download_does_not_retry_on_unrelated_error(isolated_config, fake_tools, feed_inputs, monkeypatch):
     monkeypatch.setattr(sys, "argv", ["yt", "https://youtu.be/abc"])
     feed_inputs(["2", "2", "0"])
-    monkeypatch.setattr(yt, "run_yt_dlp_live", MagicMock(return_value=(1, "ERROR: Video unavailable")))
+    monkeypatch.setattr("downlow.engine.run_download", MagicMock(return_value=(1, "ERROR: Video unavailable")))
 
     with patch.object(yt, "prompt_cookie_retry") as mock_retry:
         assert yt.main() == 1
@@ -404,7 +404,7 @@ def test_single_video_download_does_not_retry_on_unrelated_error(isolated_config
 def test_download_dir_creation_oserror_returns_one(isolated_config, fake_tools, feed_inputs, monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", ["yt", "https://youtu.be/abc"])
     feed_inputs(["2"])
-    monkeypatch.setattr(yt.Path, "mkdir", MagicMock(side_effect=PermissionError("access denied")))
+    monkeypatch.setattr(Path, "mkdir", MagicMock(side_effect=PermissionError("access denied")))
 
     assert yt.main() == 1
     assert "ERROR: Could not create download folder:" in capsys.readouterr().out
@@ -413,7 +413,7 @@ def test_download_dir_creation_oserror_returns_one(isolated_config, fake_tools, 
 def test_download_subprocess_oserror_returns_one(isolated_config, fake_tools, feed_inputs, monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", ["yt", "https://youtu.be/abc"])
     feed_inputs(["2", "2", "0"])
-    monkeypatch.setattr(yt, "run_yt_dlp_live", MagicMock(side_effect=OSError("exec failed")))
+    monkeypatch.setattr("downlow.engine.run_download", MagicMock(side_effect=OSError("exec failed")))
 
     assert yt.main() == 1
     assert "ERROR: Could not run yt-dlp:" in capsys.readouterr().out

@@ -58,7 +58,7 @@ print('__DOWNLOW__malformed', file=sys.stderr)
 print({POST!r} + 'started|unknown|NA', file=sys.stderr)
 print('WARNING: ordinary warning', file=sys.stderr)
 """
-    assert yt.run_yt_dlp_live([sys.executable, "-c", code])[0] == 0
+    assert run_download([sys.executable, "-c", code], job_id="test", emit=yt.render_event)[0] == 0
     out, err = capsys.readouterr()
     assert "50.0%" in out and "1/4" in out and "ETA 2s" in out
     assert "normal output" in out and "ordinary warning" in err

@@ -10,7 +10,7 @@ import pytest
 
 from downlow import runner
 from downlow.metadata import inspect_video
-from downlow.models import ToolSet
+from downlow.models import CookieSettings, ToolSet
 
 
 def python(code: str) -> list[str]:
@@ -40,7 +40,7 @@ def test_cancel_before_spawn_and_inspection():
     with pytest.raises(runner.Cancelled):
         runner.run_process(["does-not-exist"], cancel=cancel)
     with pytest.raises(runner.Cancelled):
-        with inspect_video("https://one", ToolSet("does-not-exist"), [], cancel=cancel):
+        with inspect_video("https://one", ToolSet("does-not-exist"), CookieSettings(), cancel=cancel):
             pytest.fail("inspection should not start")
 
 

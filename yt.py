@@ -4,16 +4,17 @@ import shutil
 import subprocess
 import sys
 from contextlib import ExitStack
-from pathlib import Path
+from dataclasses import replace
 
-from downlow.commands import ENGLISH_SUBTITLES, download_command, parse_quality
-from downlow.models import DownloadMode, DownloadRequest, SponsorBlock, SubtitleTrack
-from downlow.targets import TargetKind, classify, parse_targets as read_targets
-from downlow.config import VALID_BROWSERS, config_path, get_cookie_args, load_settings, save_cookie_browser
-from downlow.metadata import MetadataError, inspect_video
-from downlow.events import DiagnosticEvent, DownloadEvent, ProgressEvent, WarningEvent
-from downlow.runner import run_download
-from downlow.tools import discover_tools
+from downlow import (
+    DiagnosticEvent, DownloadEngine, DownloadError, DownloadEvent,
+    DownloadMode, DownloadRequest, DownloadStatus, InspectionError, ProgressEvent,
+    SponsorBlock, SubtitleTrack, TargetKind, VideoMetadata, WarningEvent, classify,
+    discover_tools, load_settings, parse_targets as read_targets, save_cookie_browser,
+)
+from downlow.commands import ENGLISH_SUBTITLES, parse_quality, validate_options
+from downlow.config import VALID_BROWSERS, config_path
+from downlow.engine import prepare_destination
 
 # Enable ANSI colors on Windows terminals
 if os.name == "nt":
@@ -29,7 +30,6 @@ GRAY = "\033[90m"
 RESET = "\033[0m"
 
 
-
 def cprint(text: str, color: str = "") -> None:
     print(f"{color}{text}{RESET}")
 
@@ -43,7 +43,6 @@ def print_help() -> None:
     print("  yt --help / -h         Show this help message")
 
 
-# ---------- Bundled Tool Lookup ----------
 def warn(message: str) -> None:
     cprint(f"WARNING: {message}", YELLOW)
 
@@ -77,19 +76,6 @@ def render_event(event: DownloadEvent) -> None:
             print("\r" + text.ljust(78), end="\n" if event.finished else "", flush=True)
         else:
             print(text, flush=True)
-
-
-def run_yt_dlp_live(cmd: list[str]) -> tuple[int, str]:
-    return run_download(cmd, job_id="cli", emit=render_event)
-
-
-def is_bot_or_rate_limit(output: str) -> bool:
-    """Detect YouTube anti-bot or HTTP 429 rate-limit errors."""
-    text = output.lower()
-    return any(
-        phrase in text
-        for phrase in ("sign in to confirm", "http error 429", "too many requests")
-    )
 
 
 def prompt_cookie_retry() -> str | None:
@@ -165,38 +151,7 @@ def describe_track(track: SubtitleTrack) -> str:
     return f"{track.name} [tag: {track.code}]  -->  {desc}"
 
 
-def main() -> int:
-    # ---------- CLI Flags ----------
-    if len(sys.argv) > 1 and sys.argv[1] in ("--help", "-h"):
-        print_help()
-        return 0
-
-    tools = discover_tools()
-    yt_dlp_bin = tools.yt_dlp
-    ffmpeg_bin = tools.ffmpeg
-    if not yt_dlp_bin:
-        cprint("ERROR: yt-dlp not found (neither bundled in bin/ nor in PATH).", RED)
-        return 1
-
-    if len(sys.argv) > 1 and sys.argv[1] in ("--update", "-U"):
-        cprint("Updating yt-dlp...", CYAN)
-        try:
-            return subprocess.run([yt_dlp_bin, "-U"], timeout=120).returncode
-        except subprocess.TimeoutExpired:
-            cprint("ERROR: yt-dlp update timed out after 120 seconds.", RED)
-            return 1
-        except OSError as e:
-            cprint(f"ERROR: Could not run yt-dlp: {e}", RED)
-            return 1
-
-    cfg = load_settings(warn=warn)
-    video_dir = cfg.video_dir
-    music_dir = cfg.music_dir
-    cookie_args = get_cookie_args(cfg.cookies, warn=warn)
-    prompted_browser: str | None = None
-
-    has_ffmpeg = bool(ffmpeg_bin)
-
+def ask_targets() -> tuple[list[str], bool]:
     # ---------- Get URL(s) from CLI args, Prompt, or Clipboard ----------
     if len(sys.argv) > 1:
         raw_input = " ".join(sys.argv[1:]).strip()
@@ -219,12 +174,11 @@ def main() -> int:
 
     if not targets:
         cprint("ERROR: No valid URL(s) provided (and none found in clipboard).", RED)
-        return 1
+        return [], False
 
     # ---------- Smart Playlist Detection ----------
     kind = classify(targets)
     is_playlist = kind is TargetKind.PLAYLIST
-    is_batch = kind is TargetKind.BATCH
     if is_playlist:
         cprint("  -> Detected playlist link.", CYAN)
     elif kind is TargetKind.WATCH_WITH_LIST:
@@ -233,215 +187,204 @@ def main() -> int:
         print("  2. The whole playlist")
         is_playlist = input("\nChoose (1 or 2): ").strip() == "2"
 
-    is_single_video_mode = (not is_playlist) and (not is_batch)
+    return targets, is_playlist
 
-    # ---------- Ask Type ----------
-    cprint("\nWhat do you want to download?", CYAN)
-    print("  1. Video + Audio (default)")
-    print("  2. Audio only")
-    dl_type = input("\nChoose (1 or 2): ").strip()
 
-    is_audio_only = dl_type == "2"
-    download_dir = music_dir if is_audio_only else video_dir
+def ask_quality(metadata: VideoMetadata) -> int | None:
+    cprint("\nAvailable resolutions:", CYAN)
+    for item in metadata.resolutions:
+        label = f"{item.height}p"
+        if item.label and item.label != label:
+            label += f" [{item.label}]"
+        if item.estimated_bytes:
+            mb = item.estimated_bytes / 1024**2
+            size = f"~{mb / 1024:.2f} GB" if mb >= 1024 else f"~{mb:.0f} MB"
+            print(f"  {label:<15} ({size})")
+        else:
+            print(f"  {label}")
+    if not metadata.resolutions:
+        print("  (Could not detect specific heights)")
+    print("  best = Highest available (default)\n")
+    choice = input("Choose quality (e.g., 1080 / 720 / best): ")
+    return metadata.resolve_height(parse_quality(choice))
 
-    # ---------- Create Folder ----------
-    try:
-        download_dir.mkdir(parents=True, exist_ok=True)
-    except Exception as e:
-        cprint(f"ERROR: Could not create download folder: {e}", RED)
+
+def ask_subtitles(metadata: VideoMetadata) -> tuple[SubtitleTrack, ...]:
+    subs = input("\nCheck and embed subtitles? (y/n, default: n): ").strip().lower()
+    if subs in ("y", "yes"):
+        sub_menu = metadata.subtitles
+        if not sub_menu:
+            cprint("  -> No subtitles found on this video.", YELLOW)
+        else:
+            cprint("\nAvailable subtitle tracks:", CYAN)
+            for idx, item in enumerate(sub_menu, start=1):
+                cprint(f"  {idx}. {describe_track(item)}", YELLOW if item.is_auto else GREEN)
+            cprint("  0. None / Skip embedding subtitles (default)\n", GRAY)
+
+            while True:
+                sel = input("Enter number(s) to embed (e.g., 1 or 1,2 - press Enter/0 to skip): ").strip()
+                if not sel or sel == "0":
+                    cprint("  -> Skipping subtitles.", GRAY)
+                    return ()
+
+                parts = [part.strip() for part in sel.split(",")]
+                if not all(part.isdecimal() and 1 <= int(part) <= len(sub_menu) for part in parts):
+                    cprint(f"  ERROR: Invalid selection. Enter numbers between 1 and {len(sub_menu)}, or 0 to skip.", RED)
+                    continue
+                subtitles = tuple(sub_menu[int(part) - 1] for part in parts)
+                chosen_langs = dict.fromkeys(track.code for track in subtitles)
+                cprint(f"  -> Embedding: {', '.join(chosen_langs)}", GRAY)
+                return subtitles
+
+    return ()
+
+
+def ask_sponsorblock(is_audio_only: bool) -> SponsorBlock:
+    preset = SponsorBlock.NONE
+    cprint("\nSponsorBlock preset (skip sponsors & junk):", CYAN)
+    cprint("  0. None / Keep full original video (default)", GRAY)
+    if not is_audio_only:
+        cprint("  1. clean         --> Mark sponsor segments as chapters (nothing cut)", GREEN)
+    cprint("  2. skip-sponsors --> Remove paid sponsor segments only", YELLOW)
+    cprint("  3. deep-clean    --> Remove sponsors, intros, outros, self-promo & filler", MAGENTA)
+
+    while True:
+        prompt = "\nChoose preset (0/2/3, default: 0): " if is_audio_only else "\nChoose preset (0/1/2/3, default: 0): "
+        sb_choice = input(prompt).strip().lower()
+
+        if sb_choice in ("", "0", "none"):
+            cprint("  -> SponsorBlock disabled.", GRAY)
+            return preset
+        elif not is_audio_only and sb_choice in ("1", "clean"):
+            preset = SponsorBlock.MARK
+            cprint("  -> Preset [clean]: Marking sponsor segments as chapters.", GRAY)
+            return preset
+        elif sb_choice in ("2", "skip-sponsors"):
+            preset = SponsorBlock.SKIP
+            cprint("  -> Preset [skip-sponsors]: Cutting out sponsor segments.", GRAY)
+            return preset
+        elif sb_choice in ("3", "deep-clean"):
+            preset = SponsorBlock.DEEP
+            cprint("  -> Preset [deep-clean]: Cutting sponsors, intros, outros, self-promo & filler.", GRAY)
+            return preset
+        else:
+            cprint("  ERROR: Invalid choice. Enter a valid preset number (or press Enter to skip).", RED)
+
+
+def main() -> int:
+    # ---------- CLI Flags ----------
+    if len(sys.argv) > 1 and sys.argv[1] in ("--help", "-h"):
+        print_help()
+        return 0
+
+    tools = discover_tools()
+    yt_dlp_bin = tools.yt_dlp
+    if not yt_dlp_bin:
+        cprint("ERROR: yt-dlp not found (neither bundled in bin/ nor in PATH).", RED)
         return 1
 
-    mode = DownloadMode.VIDEO
-    quality = None
-    subtitles = ()
-    preset = SponsorBlock.NONE
-    temp_json_file = None
-
-    with ExitStack() as stack:
-        # ---------- AUDIO ONLY ----------
-        if is_audio_only:
-            cprint("\nAudio format:", CYAN)
-            print("  1. MP3 (Highest Quality - default)")
-            print("  2. Best original (opus/m4a)")
-            print("  3. Both (Keep original + MP3)")
-            audio_choice = input("\nChoose (1/2/3): ").strip()
-
-            if audio_choice not in ("1", "2", "3", ""):
-                cprint("ERROR: Invalid audio choice.", RED)
-                return 1
-
-            if not has_ffmpeg and audio_choice in ("1", "3", ""):
-                cprint("ERROR: FFmpeg is required for MP3 conversion.", RED)
-                return 1
-
-            mode = {"2": DownloadMode.AUDIO_ORIGINAL, "3": DownloadMode.AUDIO_BOTH}.get(
-                audio_choice, DownloadMode.AUDIO_MP3
-            )
-
-        # ---------- VIDEO (Playlist or Batch Mode) ----------
-        elif not is_single_video_mode:
-            if not has_ffmpeg:
-                cprint("ERROR: FFmpeg is required for video merging and embedding.", RED)
-                return 1
-
-            mode_label = "Playlist" if is_playlist else f"Batch ({len(targets)} videos)"
-            cprint(f"\n{mode_label} Video Quality:", CYAN)
-            print("  Common options: 2160 / 1440 / 1080 / 720 / 480 / best (default)")
-            quality = input("\nChoose max quality: ").strip().lower().rstrip("p")
-            try:
-                quality = parse_quality(quality)
-            except ValueError as e:
-                cprint(f"ERROR: {e}", RED)
-                return 1
-
-            subs = input("\nEmbed English subtitles if available? (y/n, default: n): ").strip().lower()
-            if subs in ("y", "yes"):
-                subtitles = ENGLISH_SUBTITLES
-
-        # ---------- VIDEO (Single Video Mode - Full Inspector) ----------
-        else:
-            if not has_ffmpeg:
-                cprint("ERROR: FFmpeg is required for video merging and embedding.", RED)
-                return 1
-
-            url = targets[0]
-            cprint("\nFetching available qualities...", YELLOW)
-
-            while True:
-                try:
-                    inspection = stack.enter_context(inspect_video(url, tools, cookie_args))
-                    break
-                except MetadataError as e:
-                    if not cookie_args and is_bot_or_rate_limit(e.diagnostics):
-                        chosen_browser = prompt_cookie_retry()
-                        if chosen_browser:
-                            prompted_browser = chosen_browser
-                            cookie_args = ["--cookies-from-browser", chosen_browser]
-                            cprint(f"\nRetrying with {chosen_browser} cookies...", YELLOW)
-                            continue
-                    cprint(f"ERROR: {e}", RED)
-                    for line in e.diagnostics.splitlines():
-                        if "ERROR:" in line or "WARNING:" in line:
-                            cprint(f"  {line}", RED)
-                    return 1
-                except OSError as e:
-                    cprint(f"ERROR: Could not run yt-dlp: {e}", RED)
-                    return 1
-
-            temp_json_file = inspection.path
-            metadata = inspection.metadata
-            cprint("\nAvailable resolutions:", CYAN)
-            for item in metadata.resolutions:
-                label = f"{item.height}p"
-                if item.label and item.label != label:
-                    label += f" [{item.label}]"
-                if item.estimated_bytes:
-                    mb = item.estimated_bytes / 1024**2
-                    size = f"~{mb / 1024:.2f} GB" if mb >= 1024 else f"~{mb:.0f} MB"
-                    print(f"  {label:<15} ({size})")
-                else:
-                    print(f"  {label}")
-            if not metadata.resolutions:
-                print("  (Could not detect specific heights)")
-            print("  best = Highest available (default)\n")
-            try:
-                choice = input("Choose quality (e.g., 1080 / 720 / best): ")
-                quality = metadata.resolve_height(parse_quality(choice))
-            except ValueError as e:
-                cprint(f"ERROR: {e}", RED)
-                return 1
-
-            # ---------- Subtitles ----------
-            subs = input("\nCheck and embed subtitles? (y/n, default: n): ").strip().lower()
-            if subs in ("y", "yes"):
-                sub_menu = metadata.subtitles
-                if not sub_menu:
-                    cprint("  -> No subtitles found on this video.", YELLOW)
-                else:
-                    cprint("\nAvailable subtitle tracks:", CYAN)
-                    for idx, item in enumerate(sub_menu, start=1):
-                        cprint(f"  {idx}. {describe_track(item)}", YELLOW if item.is_auto else GREEN)
-                    cprint("  0. None / Skip embedding subtitles (default)\n", GRAY)
-
-                    while True:
-                        sel = input("Enter number(s) to embed (e.g., 1 or 1,2 - press Enter/0 to skip): ").strip()
-                        if not sel or sel == "0":
-                            cprint("  -> Skipping subtitles.", GRAY)
-                            break
-
-                        parts = [part.strip() for part in sel.split(",")]
-                        if not all(part.isdecimal() and 1 <= int(part) <= len(sub_menu) for part in parts):
-                            cprint(f"  ERROR: Invalid selection. Enter numbers between 1 and {len(sub_menu)}, or 0 to skip.", RED)
-                            continue
-                        subtitles = tuple(sub_menu[int(part) - 1] for part in parts)
-                        chosen_langs = dict.fromkeys(track.code for track in subtitles)
-                        cprint(f"  -> Embedding: {', '.join(chosen_langs)}", GRAY)
-                        break
-
-        # ---------- SponsorBlock ----------
-        if has_ffmpeg:
-            cprint("\nSponsorBlock preset (skip sponsors & junk):", CYAN)
-            cprint("  0. None / Keep full original video (default)", GRAY)
-            if not is_audio_only:
-                cprint("  1. clean         --> Mark sponsor segments as chapters (nothing cut)", GREEN)
-            cprint("  2. skip-sponsors --> Remove paid sponsor segments only", YELLOW)
-            cprint("  3. deep-clean    --> Remove sponsors, intros, outros, self-promo & filler", MAGENTA)
-
-            while True:
-                prompt = "\nChoose preset (0/2/3, default: 0): " if is_audio_only else "\nChoose preset (0/1/2/3, default: 0): "
-                sb_choice = input(prompt).strip().lower()
-
-                if sb_choice in ("", "0", "none"):
-                    cprint("  -> SponsorBlock disabled.", GRAY)
-                    break
-                elif not is_audio_only and sb_choice in ("1", "clean"):
-                    preset = SponsorBlock.MARK
-                    cprint("  -> Preset [clean]: Marking sponsor segments as chapters.", GRAY)
-                    break
-                elif sb_choice in ("2", "skip-sponsors"):
-                    preset = SponsorBlock.SKIP
-                    cprint("  -> Preset [skip-sponsors]: Cutting out sponsor segments.", GRAY)
-                    break
-                elif sb_choice in ("3", "deep-clean"):
-                    preset = SponsorBlock.DEEP
-                    cprint("  -> Preset [deep-clean]: Cutting sponsors, intros, outros, self-promo & filler.", GRAY)
-                    break
-                else:
-                    cprint("  ERROR: Invalid choice. Enter a valid preset number (or press Enter to skip).", RED)
-
-        # ---------- Run Download ----------
-        cprint("\nDownloading...", GREEN)
-        cprint(f"Saving to: {download_dir}\n", GREEN)
-
-        request = DownloadRequest(
-            tuple(targets), download_dir, mode, playlist=is_playlist,
-            quality=quality, subtitles=subtitles, sponsorblock=preset, cookies=cfg.cookies,
-        )
-        cmd = download_command(request, tools, cookie_args, temp_json_file)
-
+    if len(sys.argv) > 1 and sys.argv[1] in ("--update", "-U"):
+        cprint("Updating yt-dlp...", CYAN)
         try:
-            exit_code, stderr_out = run_yt_dlp_live(cmd)
+            return subprocess.run([yt_dlp_bin, "-U"], timeout=120).returncode
+        except subprocess.TimeoutExpired:
+            cprint("ERROR: yt-dlp update timed out after 120 seconds.", RED)
+            return 1
         except OSError as e:
             cprint(f"ERROR: Could not run yt-dlp: {e}", RED)
             return 1
 
-        # Fallback cookie retry for single-item downloads only on bot-detection / HTTP 429
-        if exit_code != 0 and is_single_video_mode and not cookie_args and is_bot_or_rate_limit(stderr_out):
-            chosen_browser = prompt_cookie_retry()
-            if chosen_browser:
-                prompted_browser = chosen_browser
-                cookie_args = ["--cookies-from-browser", chosen_browser]
-                cprint(f"\nRetrying download with {chosen_browser} cookies...\n", YELLOW)
-                retry_cmd = download_command(request, tools, cookie_args)
-                try:
-                    exit_code, _ = run_yt_dlp_live(retry_cmd)
-                except OSError as e:
-                    cprint(f"ERROR: Could not run yt-dlp: {e}", RED)
-                    return 1
+    engine = DownloadEngine(tools)
+    cfg = load_settings(warn=warn)
+    targets, is_playlist = ask_targets()
+    if not targets:
+        return 1
+
+    cprint("\nWhat do you want to download?", CYAN)
+    print("  1. Video + Audio (default)")
+    print("  2. Audio only")
+    audio = input("\nChoose (1 or 2): ").strip() == "2"
+    destination = cfg.music_dir if audio else cfg.video_dir
+    try:
+        prepare_destination(destination)
+    except OSError as e:
+        cprint(f"ERROR: Could not create download folder: {e}", RED)
+        return 1
+
+    mode = DownloadMode.VIDEO
+    if audio:
+        cprint("\nAudio format:", CYAN)
+        print("  1. MP3 (Highest Quality - default)")
+        print("  2. Best original (opus/m4a)")
+        print("  3. Both (Keep original + MP3)")
+        choice = input("\nChoose (1/2/3): ").strip()
+        if choice not in ("1", "2", "3", ""):
+            cprint("ERROR: Invalid audio choice.", RED)
+            return 1
+        mode = {"2": DownloadMode.AUDIO_ORIGINAL, "3": DownloadMode.AUDIO_BOTH}.get(
+            choice, DownloadMode.AUDIO_MP3
+        )
+
+    request = DownloadRequest(tuple(targets), destination, mode, playlist=is_playlist, cookies=cfg.cookies)
+    prompted_browser = None
+
+    def retry(error: DownloadError) -> str | None:
+        nonlocal prompted_browser
+        prompted_browser = prompt_cookie_retry()
+        if prompted_browser:
+            if inspecting:
+                cprint(f"\nRetrying with {prompted_browser} cookies...", YELLOW)
+            else:
+                cprint(f"\nRetrying download with {prompted_browser} cookies...\n", YELLOW)
+        return prompted_browser
+
+    inspecting = False
+    inspection = None
+    with ExitStack() as stack:
+        try:
+            validate_options(request, tools)
+            if not audio and request.single:
+                cprint("\nFetching available qualities...", YELLOW)
+                inspecting = True
+                inspection = stack.enter_context(engine.inspect(
+                    targets[0], cookies=cfg.cookies, emit=render_event, retry_browser=retry,
+                ))
+                inspecting = False
+                quality = ask_quality(inspection.metadata)
+                subtitles = ask_subtitles(inspection.metadata)
+                request = replace(request, quality=quality, subtitles=subtitles, cookies=inspection.cookies)
+            elif not audio:
+                label = "Playlist" if is_playlist else f"Batch ({len(targets)} videos)"
+                cprint(f"\n{label} Video Quality:", CYAN)
+                print("  Common options: 2160 / 1440 / 1080 / 720 / 480 / best (default)")
+                quality = parse_quality(input("\nChoose max quality: "))
+                request = replace(request, quality=quality)
+                subs = input("\nEmbed English subtitles if available? (y/n, default: n): ").strip().lower()
+                if subs in ("y", "yes"):
+                    request = replace(request, subtitles=ENGLISH_SUBTITLES)
+        except InspectionError as e:
+            cprint(f"ERROR: {e}", RED)
+            for line in e.diagnostics.splitlines():
+                if "ERROR:" in line or "WARNING:" in line:
+                    cprint(f"  {line}", RED)
+            return 1
+        except (ValueError, FileNotFoundError) as e:
+            cprint(f"ERROR: {e}", RED)
+            return 1
+
+        if tools.ffmpeg:
+            request = replace(request, sponsorblock=ask_sponsorblock(audio))
+
+        cprint("\nDownloading...", GREEN)
+        cprint(f"Saving to: {destination}\n", GREEN)
+        result = engine.download(request, inspection=inspection, emit=render_event, retry_browser=retry)
 
     # ---------- Final Status ----------
     print()
-    if exit_code == 0:
+    exit_code = result.exit_code
+    if result.status is DownloadStatus.CANCELLED:
+        cprint("Cancelled by user.", YELLOW)
+    elif result.status is DownloadStatus.SUCCESS:
         cprint("Download completed successfully!", GREEN)
         if prompted_browser:
             save_ans = input(f"Save '{prompted_browser}' to config.json so it's used automatically next time? (y/n): ").strip().lower()
@@ -451,11 +394,11 @@ def main() -> int:
                     cprint(f"  -> Saved '{prompted_browser}' to {config_path()}", GREEN)
                 except OSError as e:
                     cprint(f"  WARNING: Could not save config: {e}", YELLOW)
-    elif is_playlist or is_batch:
+    elif result.status is DownloadStatus.PARTIAL:
         cprint(f"Finished with some skipped/unavailable items (Exit code: {exit_code}).", YELLOW)
         cprint("Tip: If YouTube blocked your IP, set 'cookies_from_browser' in ~/.yt-cli/config.json.", GRAY)
-    else:
-        cprint(f"ERROR: Download failed (Exit code: {exit_code})", RED)
+    elif result.error:
+        cprint(f"ERROR: {result.error.message}", RED)
     return exit_code
 
 

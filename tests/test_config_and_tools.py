@@ -107,13 +107,15 @@ def test_save_cookie_browser_recovers_from_corrupt_file(isolated_config):
 def test_get_cookie_args_prefers_existing_file(tmp_path):
     cookie_file = tmp_path / "cookies.txt"
     cookie_file.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
-    assert config.get_cookie_args(CookieSettings("firefox", str(cookie_file))) == ["--cookies", str(cookie_file)]
+    cookies = config.resolve_cookies(CookieSettings("firefox", str(cookie_file)))
+    assert config.get_cookie_args(cookies) == ["--cookies", str(cookie_file)]
 
 
 def test_get_cookie_args_warns_missing_file_and_falls_back_to_browser(tmp_path, capsys):
     missing = tmp_path / "missing.txt"
     warnings = []
-    assert config.get_cookie_args(CookieSettings("firefox", str(missing)), warnings.append) == ["--cookies-from-browser", "firefox"]
+    cookies = config.resolve_cookies(CookieSettings("firefox", str(missing)), warnings.append)
+    assert config.get_cookie_args(cookies) == ["--cookies-from-browser", "firefox"]
     assert "Configured cookies_file not found" in warnings[0]
     assert not capsys.readouterr().out
 

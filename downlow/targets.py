@@ -7,6 +7,10 @@ from pathlib import Path
 URL_PATTERN = re.compile(r"^https?://\S+$")
 
 
+class InvalidTarget(ValueError):
+    """A request contained an invalid URL or no targets."""
+
+
 class TargetKind(Enum):
     SINGLE = "single"
     PLAYLIST = "playlist"
@@ -32,7 +36,7 @@ def parse_targets(raw: str) -> tuple[tuple[str, ...], Path | None]:
 
 def classify(targets: Sequence[str]) -> TargetKind:
     if not targets or any(not URL_PATTERN.fullmatch(url) for url in targets):
-        raise ValueError("No valid URL(s) provided.")
+        raise InvalidTarget("No valid URL(s) provided.")
     if len(targets) > 1:
         return TargetKind.BATCH
     if re.search(r"[?&]list=", targets[0]):

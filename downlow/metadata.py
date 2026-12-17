@@ -1,7 +1,6 @@
 """Video inspection and scoped ownership of yt-dlp's info JSON."""
 import json
 import re
-import subprocess
 import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -9,7 +8,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from threading import Event
 
-from .models import Resolution, SubtitleTrack, ToolSet, VideoMetadata
+from .config import get_cookie_args
+from .models import CookieSettings, Resolution, SubtitleTrack, ToolSet, VideoMetadata
 from .runner import run_process
 from .targets import classify
 from .tools import get_js_runtime_args
@@ -24,7 +24,7 @@ class MetadataError(Exception):
 @dataclass(frozen=True, slots=True)
 class Inspection:
     url: str
-    cookie_args: tuple[str, ...]
+    cookies: CookieSettings
     metadata: VideoMetadata
     path: Path
 
@@ -90,7 +90,7 @@ def parse_metadata(info: object) -> VideoMetadata:
 
 @contextmanager
 def inspect_video(
-    url: str, tools: ToolSet, cookie_args: list[str], *, cancel: Event | None = None,
+    url: str, tools: ToolSet, cookies: CookieSettings, *, cancel: Event | None = None,
 ) -> Iterator[Inspection]:
     classify((url,))
     if not tools.yt_dlp:
@@ -101,16 +101,13 @@ def inspect_video(
         command = [
             tools.yt_dlp, "--no-playlist", "--write-info-json", "--skip-download",
             "--socket-timeout", "30", "-o", str(base),
-            *get_js_runtime_args(tools.deno), *cookie_args, url,
+            *get_js_runtime_args(tools.deno), *get_cookie_args(cookies), url,
         ]
-        try:
-            fetch = run_process(command, timeout=60, cancel=cancel)
-        except subprocess.TimeoutExpired as exc:
-            raise MetadataError("Fetching video metadata timed out after 60 seconds.") from exc
+        fetch = run_process(command, timeout=60, cancel=cancel)
         if fetch.returncode or not path.is_file():
             raise MetadataError("Could not fetch video info:", fetch.stdout + "\n" + fetch.stderr)
         try:
             info = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
             raise MetadataError(f"Could not parse video metadata: {exc}") from exc
-        yield Inspection(url, tuple(cookie_args), parse_metadata(info), path)
+        yield Inspection(url, cookies, parse_metadata(info), path)

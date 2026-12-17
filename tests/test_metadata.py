@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from downlow.metadata import MetadataError, inspect_video, parse_metadata
-from downlow.models import Resolution, SubtitleTrack, ToolSet
+from downlow.models import CookieSettings, Resolution, SubtitleTrack, ToolSet
 
 
 def test_estimates_and_labels():
@@ -44,7 +44,7 @@ def test_inspection_context_owns_cache(monkeypatch):
         return subprocess.CompletedProcess(cmd, 0)
 
     monkeypatch.setattr("downlow.metadata.run_process", fetch)
-    with inspect_video("https://x", ToolSet("yt-dlp", deno="deno"), ["--cookies-from-browser", "firefox"]) as item:
+    with inspect_video("https://x", ToolSet("yt-dlp", deno="deno"), CookieSettings("firefox")) as item:
         assert item.path.is_file() and item.metadata.resolutions == ()
     assert not item.path.parent.exists()
 

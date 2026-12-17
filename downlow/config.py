@@ -87,11 +87,20 @@ def save_cookie_browser(browser: str, config_file: Path | None = None) -> None:
         _write(path, data)
 
 
-def get_cookie_args(cookies: CookieSettings, warn: Callable[[str], None] | None = None) -> list[str]:
+def resolve_cookies(
+    cookies: CookieSettings, warn: Callable[[str], None] | None = None,
+) -> CookieSettings:
     if cookies.file:
         path = Path(cookies.file).expanduser()
         if path.is_file():
-            return ["--cookies", str(path)]
+            return CookieSettings(file=str(path))
         if warn:
             warn(f"Configured cookies_file not found: {path}")
-    return ["--cookies-from-browser", cookies.browser] if cookies.browser else []
+    return CookieSettings(browser=cookies.browser)
+
+
+def get_cookie_args(effective: CookieSettings) -> list[str]:
+    """Serialize the result of resolve_cookies without repeating filesystem checks."""
+    if effective.file:
+        return ["--cookies", effective.file]
+    return ["--cookies-from-browser", effective.browser] if effective.browser else []

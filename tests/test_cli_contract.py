@@ -17,7 +17,7 @@ TITLE = "%(title).150B.%(ext)s"
 @pytest.fixture
 def download(isolated_config, fake_tools, monkeypatch):
     live = Mock(return_value=(0, ""))
-    monkeypatch.setattr(yt, "run_yt_dlp_live", live)
+    monkeypatch.setattr("downlow.engine.run_download", live)
     monkeypatch.setattr(sys, "argv", ["yt", URL])
     return live
 
