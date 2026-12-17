@@ -8,6 +8,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+from downlow.commands import ENGLISH_SUBTITLES, download_command, parse_quality
+from downlow.models import DownloadMode, DownloadRequest, SponsorBlock, SubtitleTrack
+from downlow.targets import TargetKind, classify, parse_targets as read_targets
 from downlow.config import VALID_BROWSERS, config_path, get_cookie_args, load_settings, save_cookie_browser
 from downlow.tools import discover_tools, get_js_runtime_args
 
@@ -24,7 +27,6 @@ MAGENTA = "\033[95m"
 GRAY = "\033[90m"
 RESET = "\033[0m"
 
-URL_PATTERN = re.compile(r"^https?://\S+$")
 
 
 def cprint(text: str, color: str = "") -> None:
@@ -135,37 +137,14 @@ def get_clipboard() -> str:
 
 # ---------- Input Parsing (Single URL, Batch URLs, or .txt File) ----------
 def parse_targets(raw_input: str) -> list[str]:
-    """Parse a single URL, space-separated URLs, or a .txt file path into a list of URLs."""
-    text = raw_input.strip()
-    if not text:
+    try:
+        urls, source = read_targets(raw_input)
+    except (OSError, UnicodeError) as e:
+        cprint(f"ERROR: Could not read file '{raw_input}': {e}", RED)
         return []
-
-    cleaned_path = text.strip('"').strip("'")
-    if not URL_PATTERN.match(cleaned_path):
-        try:
-            possible_file = Path(cleaned_path).expanduser()
-            is_file = possible_file.is_file()
-        except OSError:
-            possible_file = None
-            is_file = False
-
-        if is_file and possible_file is not None:
-            urls = []
-            try:
-                for line in possible_file.read_text(encoding="utf-8").splitlines():
-                    line = line.strip()
-                    if not line or line.startswith("#"):
-                        continue
-                    if URL_PATTERN.match(line):
-                        urls.append(line)
-            except Exception as e:
-                cprint(f"ERROR: Could not read file '{possible_file}': {e}", RED)
-                return []
-            if urls:
-                cprint(f"  -> Loaded {len(urls)} URL(s) from {possible_file.name}", GREEN)
-            return urls
-
-    return [tok for tok in text.split() if URL_PATTERN.match(tok)]
+    if source and urls:
+        cprint(f"  -> Loaded {len(urls)} URL(s) from {source.name}", GREEN)
+    return list(urls)
 
 
 def main() -> int:
@@ -200,7 +179,6 @@ def main() -> int:
     prompted_browser: str | None = None
 
     has_ffmpeg = bool(ffmpeg_bin)
-    ffmpeg_dir = str(Path(ffmpeg_bin).parent) if ffmpeg_bin else None
 
     # ---------- Get URL(s) from CLI args, Prompt, or Clipboard ----------
     if len(sys.argv) > 1:
@@ -227,23 +205,16 @@ def main() -> int:
         return 1
 
     # ---------- Smart Playlist Detection ----------
-    is_playlist = False
-    is_batch = len(targets) > 1
-
-    if not is_batch:
-        single_url = targets[0]
-        has_list_param = bool(re.search(r"[?&]list=", single_url))
-        is_pure_playlist = "/playlist?" in single_url and has_list_param
-
-        if is_pure_playlist:
-            is_playlist = True
-            cprint("  -> Detected playlist link.", CYAN)
-        elif has_list_param:
-            cprint("\nThis link is part of a playlist:", CYAN)
-            print("  1. Just this video (default)")
-            print("  2. The whole playlist")
-            pl_choice = input("\nChoose (1 or 2): ").strip()
-            is_playlist = pl_choice == "2"
+    kind = classify(targets)
+    is_playlist = kind is TargetKind.PLAYLIST
+    is_batch = kind is TargetKind.BATCH
+    if is_playlist:
+        cprint("  -> Detected playlist link.", CYAN)
+    elif kind is TargetKind.WATCH_WITH_LIST:
+        cprint("\nThis link is part of a playlist:", CYAN)
+        print("  1. Just this video (default)")
+        print("  2. The whole playlist")
+        is_playlist = input("\nChoose (1 or 2): ").strip() == "2"
 
     is_single_video_mode = (not is_playlist) and (not is_batch)
 
@@ -263,21 +234,10 @@ def main() -> int:
         cprint(f"ERROR: Could not create download folder: {e}", RED)
         return 1
 
-    # ---------- Base yt-dlp Arguments ----------
-    if is_playlist:
-        output_template = str(download_dir / "%(playlist_title)s" / "%(playlist_index)02d - %(title).150B.%(ext)s")
-        yt_args = ["--yes-playlist", "--ignore-errors", "-o", output_template]
-    else:
-        output_template = str(download_dir / "%(title).150B.%(ext)s")
-        yt_args = ["--no-playlist", "-o", output_template]
-        if is_batch:
-            yt_args.append("--ignore-errors")
-
-    if ffmpeg_dir:
-        yt_args += ["--ffmpeg-location", ffmpeg_dir]
-    if js_runtime_args:
-        yt_args += js_runtime_args
-
+    mode = DownloadMode.VIDEO
+    quality = None
+    subtitles = ()
+    preset = SponsorBlock.NONE
     temp_dir: tempfile.TemporaryDirectory[str] | None = None
     temp_json_file: Path | None = None
 
@@ -298,14 +258,9 @@ def main() -> int:
                 cprint("ERROR: FFmpeg is required for MP3 conversion.", RED)
                 return 1
 
-            if audio_choice == "2":
-                yt_args += ["-f", "bestaudio"]
-                if has_ffmpeg:
-                    yt_args.append("-x")
-            elif audio_choice == "3":
-                yt_args += ["-f", "bestaudio/best", "-x", "--audio-format", "mp3", "--audio-quality", "0", "-k"]
-            else:
-                yt_args += ["-f", "bestaudio/best", "-x", "--audio-format", "mp3", "--audio-quality", "0"]
+            mode = {"2": DownloadMode.AUDIO_ORIGINAL, "3": DownloadMode.AUDIO_BOTH}.get(
+                audio_choice, DownloadMode.AUDIO_MP3
+            )
 
         # ---------- VIDEO (Playlist or Batch Mode) ----------
         elif not is_single_video_mode:
@@ -317,33 +272,15 @@ def main() -> int:
             cprint(f"\n{mode_label} Video Quality:", CYAN)
             print("  Common options: 2160 / 1440 / 1080 / 720 / 480 / best (default)")
             quality = input("\nChoose max quality: ").strip().lower().rstrip("p")
-            if not quality:
-                quality = "best"
-
-            if quality == "best":
-                fmt = "bestvideo+bestaudio/best"
-            elif quality.isdigit() and int(quality) > 0:
-                fmt = f"bestvideo[height<={quality}]+bestaudio/best[height<={quality}]"
-            else:
-                cprint("ERROR: Invalid resolution.", RED)
+            try:
+                quality = parse_quality(quality)
+            except ValueError as e:
+                cprint(f"ERROR: {e}", RED)
                 return 1
-
-            yt_args += [
-                "-f", fmt,
-                "--merge-output-format", "mkv",
-                "--embed-thumbnail",
-                "--embed-metadata",
-            ]
 
             subs = input("\nEmbed English subtitles if available? (y/n, default: n): ").strip().lower()
             if subs in ("y", "yes"):
-                yt_args += [
-                    "--write-subs",
-                    "--write-auto-subs",
-                    "--embed-subs",
-                    "--sub-langs", "en,en-orig",
-                    "--compat-options", "no-keep-subs",
-                ]
+                subtitles = ENGLISH_SUBTITLES
 
         # ---------- VIDEO (Single Video Mode - Full Inspector) ----------
         else:
@@ -448,7 +385,6 @@ def main() -> int:
 
             raw_formats = info.get("formats")
             formats = [f for f in raw_formats if isinstance(f, dict)] if isinstance(raw_formats, list) else []
-            yt_args += ["--load-info-json", str(temp_json_file)]
 
             best_audio_bytes = 0
             for f in formats:
@@ -518,20 +454,11 @@ def main() -> int:
             if quality not in [str(h) for h in heights] and quality in label_map:
                 quality = label_map[quality]
 
-            if quality == "best":
-                fmt = "bestvideo+bestaudio/best"
-            elif quality.isdigit() and int(quality) > 0:
-                fmt = f"bestvideo[height<={quality}]+bestaudio/best[height<={quality}]"
-            else:
-                cprint("ERROR: Invalid resolution.", RED)
+            try:
+                quality = parse_quality(quality)
+            except ValueError as e:
+                cprint(f"ERROR: {e}", RED)
                 return 1
-
-            yt_args += [
-                "-f", fmt,
-                "--merge-output-format", "mkv",
-                "--embed-thumbnail",
-                "--embed-metadata",
-            ]
 
             # ---------- Subtitles ----------
             subs = input("\nCheck and embed subtitles? (y/n, default: n): ").strip().lower()
@@ -585,40 +512,13 @@ def main() -> int:
                             cprint("  -> Skipping subtitles.", GRAY)
                             break
 
-                        chosen_langs = []
-                        need_manual = False
-                        need_auto = False
-                        invalid = False
-
-                        for part in [p.strip() for p in sel.split(",")]:
-                            if part.isdigit():
-                                i = int(part) - 1
-                                if 0 <= i < len(sub_menu):
-                                    picked = sub_menu[i]
-                                    chosen_langs.append(picked["code"])
-                                    if picked["is_auto"]:
-                                        need_auto = True
-                                    else:
-                                        need_manual = True
-                                else:
-                                    invalid = True
-                            else:
-                                invalid = True
-
-                        if invalid or not chosen_langs:
+                        parts = [part.strip() for part in sel.split(",")]
+                        if not all(part.isdecimal() and 1 <= int(part) <= len(sub_menu) for part in parts):
                             cprint(f"  ERROR: Invalid selection. Enter numbers between 1 and {len(sub_menu)}, or 0 to skip.", RED)
                             continue
-
-                        chosen_langs = list(dict.fromkeys(chosen_langs))
-                        if need_manual:
-                            yt_args.append("--write-subs")
-                        if need_auto:
-                            yt_args.append("--write-auto-subs")
-                        yt_args += [
-                            "--embed-subs",
-                            "--sub-langs", ",".join(chosen_langs),
-                            "--compat-options", "no-keep-subs",
-                        ]
+                        choices = [sub_menu[int(part) - 1] for part in parts]
+                        subtitles = tuple(SubtitleTrack(item["code"], item["is_auto"]) for item in choices)
+                        chosen_langs = dict.fromkeys(track.code for track in subtitles)
                         cprint(f"  -> Embedding: {', '.join(chosen_langs)}", GRAY)
                         break
 
@@ -639,15 +539,15 @@ def main() -> int:
                     cprint("  -> SponsorBlock disabled.", GRAY)
                     break
                 elif not is_audio_only and sb_choice in ("1", "clean"):
-                    yt_args += ["--sponsorblock-mark", "sponsor"]
+                    preset = SponsorBlock.MARK
                     cprint("  -> Preset [clean]: Marking sponsor segments as chapters.", GRAY)
                     break
                 elif sb_choice in ("2", "skip-sponsors"):
-                    yt_args += ["--sponsorblock-remove", "sponsor"]
+                    preset = SponsorBlock.SKIP
                     cprint("  -> Preset [skip-sponsors]: Cutting out sponsor segments.", GRAY)
                     break
                 elif sb_choice in ("3", "deep-clean"):
-                    yt_args += ["--sponsorblock-remove", "sponsor,intro,outro,selfpromo,interaction,filler"]
+                    preset = SponsorBlock.DEEP
                     cprint("  -> Preset [deep-clean]: Cutting sponsors, intros, outros, self-promo & filler.", GRAY)
                     break
                 else:
@@ -657,9 +557,11 @@ def main() -> int:
         cprint("\nDownloading...", GREEN)
         cprint(f"Saving to: {download_dir}\n", GREEN)
 
-        cmd = [yt_dlp_bin, "--socket-timeout", "30"] + yt_args + cookie_args
-        if not temp_json_file:
-            cmd += targets
+        request = DownloadRequest(
+            tuple(targets), download_dir, mode, playlist=is_playlist,
+            quality=quality, subtitles=subtitles, sponsorblock=preset, cookies=cfg.cookies,
+        )
+        cmd = download_command(request, tools, cookie_args, temp_json_file)
 
         try:
             exit_code, stderr_out = run_yt_dlp_live(cmd)
@@ -674,18 +576,7 @@ def main() -> int:
                 prompted_browser = chosen_browser
                 cookie_args = ["--cookies-from-browser", chosen_browser]
                 cprint(f"\nRetrying download with {chosen_browser} cookies...\n", YELLOW)
-                retry_args = []
-                skip_next = False
-                for arg in yt_args:
-                    if skip_next:
-                        skip_next = False
-                        continue
-                    if arg == "--load-info-json":
-                        skip_next = True
-                        continue
-                    retry_args.append(arg)
-
-                retry_cmd = [yt_dlp_bin, "--socket-timeout", "30"] + retry_args + cookie_args + targets
+                retry_cmd = download_command(request, tools, cookie_args)
                 try:
                     exit_code, _ = run_yt_dlp_live(retry_cmd)
                 except OSError as e:
