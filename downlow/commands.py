@@ -2,6 +2,7 @@
 from pathlib import Path
 
 from .models import DownloadMode, DownloadRequest, SponsorBlock, SubtitleTrack, ToolSet
+from .progress import PROGRESS_ARGS
 from .targets import TargetKind, classify
 from .tools import get_js_runtime_args
 
@@ -69,7 +70,7 @@ def download_command(
 ) -> list[str]:
     validate_options(request, tools)
     assert tools.yt_dlp
-    args = [tools.yt_dlp, "--socket-timeout", "30"]
+    args = [tools.yt_dlp, "--socket-timeout", "30", *PROGRESS_ARGS]
     name = "%(title).150B.%(ext)s"
     if request.playlist:
         template = request.destination / "%(playlist_title)s" / ("%(playlist_index)02d - " + name)

@@ -80,3 +80,39 @@ class VideoMetadata:
             return height
         labels = {item.label: item.height for item in self.resolutions}
         return labels.get(f"{height}p", height)
+
+
+class DownloadStatus(Enum):
+    SUCCESS = "success"
+    PARTIAL = "partial"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+class ErrorCode(Enum):
+    INVALID_TARGET = "invalid_target"
+    MISSING_TOOL = "missing_tool"
+    INVALID_OPTIONS = "invalid_options"
+    DESTINATION_ERROR = "destination_error"
+    METADATA_ERROR = "metadata_error"
+    TIMEOUT = "timeout"
+    AUTH_REQUIRED = "auth_required"
+    RATE_LIMITED = "rate_limited"
+    PROCESS_ERROR = "process_error"
+    DOWNLOAD_FAILED = "download_failed"
+
+
+@dataclass(frozen=True, slots=True)
+class DownloadError:
+    code: ErrorCode
+    message: str
+    exit_code: int | None = None
+    retryable: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class DownloadResult:
+    status: DownloadStatus
+    exit_code: int
+    error: DownloadError | None = None
+    output_files: tuple[Path, ...] = ()

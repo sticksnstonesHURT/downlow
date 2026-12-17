@@ -9,6 +9,9 @@ from queue import Empty, Full, Queue
 from threading import Event, Thread
 from typing import TextIO
 
+from .events import EventSink, ProgressEvent, Stage, StageEvent
+from .progress import parse_line
+
 if os.name == "nt":
     from ._windows import WindowsJob
 
@@ -134,3 +137,28 @@ def run_process(
                     reader.join()
                 proc.stdout.close()
                 proc.stderr.close()
+
+
+def run_download(
+    cmd: list[str], *, job_id: str, emit: EventSink, cancel: Event | None = None,
+) -> tuple[int, str]:
+    """Run one attempt. Completion belongs to the job, which may retry."""
+    stage = Stage.DOWNLOADING
+    emit(StageEvent(job_id, stage))
+
+    def receive(line: str, stderr: bool) -> None:
+        nonlocal stage
+        event = parse_line(job_id, line, stderr)
+        if event is None:
+            return
+        if isinstance(event, StageEvent):
+            if event.stage is stage:
+                return
+            stage = event.stage
+        elif isinstance(event, ProgressEvent) and stage is not Stage.DOWNLOADING:
+            stage = Stage.DOWNLOADING
+            emit(StageEvent(job_id, stage))
+        emit(event)
+
+    result = run_process(cmd, cancel=cancel, on_line=receive)
+    return result.returncode, result.stderr

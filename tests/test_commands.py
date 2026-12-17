@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 
 from downlow.commands import download_command, parse_quality
+from downlow.progress import PROGRESS_ARGS
 from downlow.models import DownloadMode, DownloadRequest, SponsorBlock, SubtitleTrack, ToolSet
 
 TOOLS = ToolSet("yt-dlp", "tools here/ffmpeg", deno="tools here/deno")
@@ -14,7 +15,7 @@ def test_metadata_reuse_and_uncached_retry():
     request = replace(REQUEST, quality=720, subtitles=(SubtitleTrack("es"), SubtitleTrack("es")))
     cmd = download_command(request, TOOLS, [], Path("a file.json"))
     assert cmd == [
-        "yt-dlp", "--socket-timeout", "30", "--no-playlist", "-o",
+        "yt-dlp", "--socket-timeout", "30", *PROGRESS_ARGS, "--no-playlist", "-o",
         str(REQUEST.destination / "%(title).150B.%(ext)s"),
         "--ffmpeg-location", "tools here", "--js-runtimes", "deno:tools here/deno",
         "--load-info-json", "a file.json", "-f", "bestvideo[height<=720]+bestaudio/best[height<=720]",

@@ -11,7 +11,8 @@ from downlow.models import DownloadMode, DownloadRequest, SponsorBlock, Subtitle
 from downlow.targets import TargetKind, classify, parse_targets as read_targets
 from downlow.config import VALID_BROWSERS, config_path, get_cookie_args, load_settings, save_cookie_browser
 from downlow.metadata import MetadataError, inspect_video
-from downlow.runner import run_process
+from downlow.events import DiagnosticEvent, DownloadEvent, ProgressEvent, WarningEvent
+from downlow.runner import run_download
 from downlow.tools import discover_tools
 
 # Enable ANSI colors on Windows terminals
@@ -47,14 +48,39 @@ def warn(message: str) -> None:
     cprint(f"WARNING: {message}", YELLOW)
 
 
-def run_yt_dlp_live(cmd: list[str]) -> tuple[int, str]:
-    def render(line: str, stderr: bool) -> None:
-        stream = sys.stderr if stderr else sys.stdout
-        stream.write(line)
+def render_event(event: DownloadEvent) -> None:
+    if isinstance(event, DiagnosticEvent):
+        stream = sys.stderr if event.stderr else sys.stdout
+        stream.write(event.text)
         stream.flush()
+    elif isinstance(event, WarningEvent):
+        warn(event.message)
+    elif isinstance(event, ProgressEvent):
+        parts = ["[download]"]
+        if event.playlist_index:
+            parts.append(f"{event.playlist_index}/{event.playlist_count or '?'}")
+        if event.downloaded_bytes is not None:
+            if event.total_bytes:
+                parts.append(f"{event.downloaded_bytes / event.total_bytes:5.1%} of")
+                estimate = "~" if event.estimated else ""
+                parts.append(f"{estimate}{event.total_bytes / 1024**2:.2f} MiB")
+            else:
+                parts.append(f"{event.downloaded_bytes / 1024**2:.2f} MiB")
+        if event.speed_bps is not None:
+            parts.append(f"at {event.speed_bps / 1024**2:.2f} MiB/s")
+        if event.eta_seconds is not None:
+            parts.append(f"ETA {int(event.eta_seconds)}s")
+        if event.finished:
+            parts.append("complete")
+        text = " ".join(parts)
+        if sys.stdout.isatty():
+            print("\r" + text.ljust(78), end="\n" if event.finished else "", flush=True)
+        else:
+            print(text, flush=True)
 
-    result = run_process(cmd, on_line=render)
-    return result.returncode, result.stderr
+
+def run_yt_dlp_live(cmd: list[str]) -> tuple[int, str]:
+    return run_download(cmd, job_id="cli", emit=render_event)
 
 
 def is_bot_or_rate_limit(output: str) -> bool:
