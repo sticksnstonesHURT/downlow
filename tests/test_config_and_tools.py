@@ -9,19 +9,21 @@ from unittest.mock import MagicMock
 import pytest
 
 import yt
+from downlow import config, tools
+from downlow.models import CookieSettings
 
 
 # ---------- Configuration Loading & Saving ----------
 def test_load_config_creates_default_file(isolated_config):
     cfg_dir, cfg_file = isolated_config
-    cfg = yt.load_config()
+    cfg = config.load_settings()
 
     assert cfg_dir.is_dir()
     assert cfg_file.is_file()
     saved = json.loads(cfg_file.read_text(encoding="utf-8"))
     assert set(saved.keys()) == {"video_dir", "music_dir", "cookies_from_browser", "cookies_file"}
-    assert cfg["cookies_from_browser"] == ""
-    assert cfg["cookies_file"] == ""
+    assert cfg.cookies.browser == ""
+    assert cfg.cookies.file == ""
 
 
 def test_load_config_reads_file_values(isolated_config, tmp_path):
@@ -37,11 +39,11 @@ def test_load_config_reads_file_values(isolated_config, tmp_path):
         encoding="utf-8",
     )
 
-    cfg = yt.load_config()
-    assert cfg["video_dir"] == tmp_path / "vids"
-    assert cfg["music_dir"] == tmp_path / "music"
-    assert cfg["cookies_from_browser"] == "firefox"
-    assert cfg["cookies_file"] == str(tmp_path / "cookies.txt")
+    cfg = config.load_settings()
+    assert cfg.video_dir == tmp_path / "vids"
+    assert cfg.music_dir == tmp_path / "music"
+    assert cfg.cookies.browser == "firefox"
+    assert cfg.cookies.file == str(tmp_path / "cookies.txt")
 
 
 def test_load_config_env_vars_override_file(isolated_config, tmp_path, monkeypatch):
@@ -61,11 +63,11 @@ def test_load_config_env_vars_override_file(isolated_config, tmp_path, monkeypat
     monkeypatch.setenv("YT_COOKIES_BROWSER", "  Brave ")
     monkeypatch.setenv("YT_COOKIES_FILE", str(tmp_path / "env_cookies.txt"))
 
-    cfg = yt.load_config()
-    assert cfg["video_dir"] == tmp_path / "env_vids"
-    assert cfg["music_dir"] == tmp_path / "env_music"
-    assert cfg["cookies_from_browser"] == "brave"
-    assert cfg["cookies_file"] == str(tmp_path / "env_cookies.txt")
+    cfg = config.load_settings()
+    assert cfg.video_dir == tmp_path / "env_vids"
+    assert cfg.music_dir == tmp_path / "env_music"
+    assert cfg.cookies.browser == "brave"
+    assert cfg.cookies.file == str(tmp_path / "env_cookies.txt")
 
 
 @pytest.mark.parametrize("bad_content", ["{invalid json", '["not", "a", "dict"]'])
@@ -74,10 +76,10 @@ def test_load_config_handles_corrupt_or_non_dict_json(isolated_config, capsys, b
     cfg_dir.mkdir()
     cfg_file.write_text(bad_content, encoding="utf-8")
 
-    cfg = yt.load_config()
-    out = capsys.readouterr().out
-    assert "WARNING:" in out
-    assert cfg["cookies_from_browser"] == ""
+    warnings = []
+    cfg = config.load_settings(warn=warnings.append)
+    assert warnings and not capsys.readouterr().out
+    assert cfg.cookies.browser == ""
 
 
 def test_save_cookie_browser_preserves_existing_keys(isolated_config, tmp_path):
@@ -85,7 +87,7 @@ def test_save_cookie_browser_preserves_existing_keys(isolated_config, tmp_path):
     cfg_dir.mkdir()
     cfg_file.write_text(json.dumps({"video_dir": str(tmp_path / "keep_me")}), encoding="utf-8")
 
-    yt.save_cookie_browser("firefox")
+    config.save_cookie_browser("firefox")
     saved = json.loads(cfg_file.read_text(encoding="utf-8"))
     assert saved["video_dir"] == str(tmp_path / "keep_me")
     assert saved["cookies_from_browser"] == "firefox"
@@ -96,7 +98,7 @@ def test_save_cookie_browser_recovers_from_corrupt_file(isolated_config):
     cfg_dir.mkdir()
     cfg_file.write_text("not-json", encoding="utf-8")
 
-    yt.save_cookie_browser("edge")
+    config.save_cookie_browser("edge")
     saved = json.loads(cfg_file.read_text(encoding="utf-8"))
     assert saved == {"cookies_from_browser": "edge"}
 
@@ -105,17 +107,21 @@ def test_save_cookie_browser_recovers_from_corrupt_file(isolated_config):
 def test_get_cookie_args_prefers_existing_file(tmp_path):
     cookie_file = tmp_path / "cookies.txt"
     cookie_file.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
-    assert yt.get_cookie_args("firefox", str(cookie_file)) == ["--cookies", str(cookie_file)]
+    cookies = config.resolve_cookies(CookieSettings("firefox", str(cookie_file)))
+    assert config.get_cookie_args(cookies) == ["--cookies", str(cookie_file)]
 
 
 def test_get_cookie_args_warns_missing_file_and_falls_back_to_browser(tmp_path, capsys):
     missing = tmp_path / "missing.txt"
-    assert yt.get_cookie_args("firefox", str(missing)) == ["--cookies-from-browser", "firefox"]
-    assert "WARNING: Configured cookies_file not found" in capsys.readouterr().out
+    warnings = []
+    cookies = config.resolve_cookies(CookieSettings("firefox", str(missing)), warnings.append)
+    assert config.get_cookie_args(cookies) == ["--cookies-from-browser", "firefox"]
+    assert "Configured cookies_file not found" in warnings[0]
+    assert not capsys.readouterr().out
 
 
 def test_get_cookie_args_empty_when_unconfigured():
-    assert yt.get_cookie_args("", "") == []
+    assert config.get_cookie_args(CookieSettings()) == []
 
 
 # ---------- Bundled Tool Discovery & PATH Fallback ----------
@@ -126,10 +132,10 @@ def test_get_app_dir_frozen_vs_unfrozen(tmp_path, monkeypatch):
 
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(sys, "executable", str(fake_exe))
-    assert yt.get_app_dir() == fake_exe.parent.resolve()
+    assert tools.get_app_dir() == fake_exe.parent.resolve()
 
     monkeypatch.delattr(sys, "frozen", raising=False)
-    assert yt.get_app_dir() == Path(yt.__file__).resolve().parent
+    assert tools.get_app_dir() == Path(yt.__file__).resolve().parent
 
 
 def test_find_tool_prefers_bundled_binary(tmp_path, monkeypatch):
@@ -141,10 +147,10 @@ def test_find_tool_prefers_bundled_binary(tmp_path, monkeypatch):
     if os.name != "nt":
         bundled.chmod(bundled.stat().st_mode | stat.S_IXUSR)
 
-    monkeypatch.setattr(yt, "get_app_dir", lambda: tmp_path)
+    monkeypatch.setattr(tools, "get_app_dir", lambda: tmp_path)
     monkeypatch.setattr(yt.shutil, "which", lambda _name: "/usr/bin/ffmpeg")
 
-    assert yt.find_tool("ffmpeg") == str(bundled)
+    assert tools.find_tool("ffmpeg") == str(bundled)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX execute-bit check only applies outside Windows")
@@ -155,23 +161,23 @@ def test_find_tool_skips_non_executable_bundled_file_on_posix(tmp_path, monkeypa
     bundled.write_text("stub", encoding="utf-8")
     bundled.chmod(0o644)
 
-    monkeypatch.setattr(yt, "get_app_dir", lambda: tmp_path)
+    monkeypatch.setattr(tools, "get_app_dir", lambda: tmp_path)
     monkeypatch.setattr(yt.shutil, "which", lambda _name: "/usr/local/bin/deno")
 
-    assert yt.find_tool("deno") == "/usr/local/bin/deno"
+    assert tools.find_tool("deno") == "/usr/local/bin/deno"
 
 
 def test_find_tool_falls_back_to_path_or_none(tmp_path, monkeypatch):
-    monkeypatch.setattr(yt, "get_app_dir", lambda: tmp_path)
+    monkeypatch.setattr(tools, "get_app_dir", lambda: tmp_path)
     monkeypatch.setattr(yt.shutil, "which", lambda name: f"/sys/bin/{name}" if name == "yt-dlp" else None)
 
-    assert yt.find_tool("yt-dlp") == "/sys/bin/yt-dlp"
-    assert yt.find_tool("deno") is None
+    assert tools.find_tool("yt-dlp") == "/sys/bin/yt-dlp"
+    assert tools.find_tool("deno") is None
 
 
 def test_get_js_runtime_args():
-    assert yt.get_js_runtime_args("/app/bin/deno") == ["--js-runtimes", "deno:/app/bin/deno"]
-    assert yt.get_js_runtime_args(None) == []
+    assert tools.get_js_runtime_args("/app/bin/deno") == ["--js-runtimes", "deno:/app/bin/deno"]
+    assert tools.get_js_runtime_args(None) == []
 
 
 # ---------- Clipboard Handling ----------
@@ -203,3 +209,33 @@ def test_get_clipboard_returns_empty_when_no_tools(monkeypatch):
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(yt.shutil, "which", lambda _cmd: None)
     assert yt.get_clipboard() == ""
+
+
+def test_discovery_reports_optional_ffprobe(tmp_path, monkeypatch):
+    monkeypatch.setattr(tools.shutil, "which", lambda name: None)
+    assert tools.discover_tools(tmp_path).ffprobe is None
+    probe = tmp_path / "bin" / ("ffprobe.exe" if os.name == "nt" else "ffprobe")
+    probe.parent.mkdir()
+    probe.touch(mode=0o755)
+    found = tools.discover_tools(tmp_path)
+    assert found.ffprobe == str(probe)
+    assert found.ffmpeg is None and found.yt_dlp is None and found.deno is None
+
+
+def test_explicit_settings_are_independent_of_global_environment(tmp_path, monkeypatch):
+    monkeypatch.setenv("YT_VIDEO_DIR", "ignored")
+    path = tmp_path / "config.json"
+    cfg = config.load_settings(path, {"YT_VIDEO_DIR": "custom"})
+    assert cfg.video_dir == Path("custom")
+    assert config.load_settings(path, {}).video_dir == Path.home() / "Downloads" / "Youtube videos"
+
+
+def test_failed_replacement_preserves_config(isolated_config, monkeypatch):
+    folder, path = isolated_config
+    config.load_settings()
+    original = path.read_bytes()
+    monkeypatch.setattr(Path, "replace", MagicMock(side_effect=PermissionError("busy")))
+    with pytest.raises(PermissionError):
+        config.save_cookie_browser("edge")
+    assert path.read_bytes() == original
+    assert list(folder.iterdir()) == [path]

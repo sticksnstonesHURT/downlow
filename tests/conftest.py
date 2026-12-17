@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-import yt
+from downlow import tools as discovery
 
 
 @pytest.fixture
@@ -12,8 +12,6 @@ def isolated_config(tmp_path, monkeypatch):
     cfg_dir = tmp_path / ".yt-cli"
     cfg_file = cfg_dir / "config.json"
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
-    monkeypatch.setattr(yt, "CONFIG_DIR", cfg_dir)
-    monkeypatch.setattr(yt, "CONFIG_FILE", cfg_file)
     for var in ("YT_VIDEO_DIR", "YT_MUSIC_DIR", "YT_COOKIES_BROWSER", "YT_COOKIES_FILE"):
         monkeypatch.delenv(var, raising=False)
     return cfg_dir, cfg_file
@@ -30,7 +28,7 @@ def fake_tools(tmp_path, monkeypatch):
         "ffmpeg": str(bin_dir / f"ffmpeg{suffix}"),
         "deno": str(bin_dir / f"deno{suffix}"),
     }
-    monkeypatch.setattr(yt, "find_tool", lambda name: tools.get(name))
+    monkeypatch.setattr(discovery, "find_tool", lambda name, app_dir=None: tools.get(name))
     return tools
 
 
