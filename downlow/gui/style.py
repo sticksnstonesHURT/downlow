@@ -18,6 +18,7 @@ _PATHS = {
     "check": "M5 12l4 4L19 6",
     "missing": "M12 5v9m0 4v1",
     "queue": "M3 6h12M3 12h8m-8 6h8M18 10v10m-4-4 4 4 4-4",
+    "settings": "M4 6h4m4 0h8M4 12h9m4 0h3M4 18h4m4 0h8M8 6a2 2 0 1 0 4 0 2 2 0 1 0-4 0M13 12a2 2 0 1 0 4 0 2 2 0 1 0-4 0M8 18a2 2 0 1 0 4 0 2 2 0 1 0-4 0",
 }
 
 
@@ -85,13 +86,15 @@ QLabel#field { font-weight: 500; }
 QLabel#error { color: #ff9696; }
 QLabel#emptyIcon { background: #213733; border-radius: 27px; }
 QLabel#count { color: #b6c2ce; background: #2a3038; border-radius: 10px; padding: 2px 8px; font-size: 12px; }
-QLineEdit, QComboBox, QPushButton, QListWidget {
+QLineEdit, QComboBox, QPushButton, QListWidget, QPlainTextEdit {
     background: #12161b; border: 1px solid #37414c; border-radius: 7px;
     padding: 0 11px; min-height: 36px;
 }
 QLineEdit#source { font-size: 15px; }
+QPlainTextEdit { padding: 10px; }
 QPushButton { background: #272e36; padding: 0 14px; font-weight: 500; }
 QComboBox { padding-right: 16px; }
+QComboBox QLineEdit { border: none; padding: 0; background: transparent; }
 QComboBox::drop-down { width: 26px; border: none; background: transparent; }
 QComboBox QAbstractItemView, QListWidget {
     background: #20262e; color: #ecf0f5; selection-background-color: #31514c;
@@ -110,9 +113,10 @@ QPushButton#quiet, QPushButton#cancel {
     min-height: 26px; padding: 0 9px; color: #bac6d2; font-size: 13px; background: transparent;
 }
 QPushButton#quiet { border-color: transparent; }
+QWidget#actions QPushButton { min-height: 26px; padding: 0 9px; font-size: 13px; }
 QPushButton#quiet:hover, QPushButton#quiet:focus { background: #272e36; color: #ffffff; }
 QPushButton#cancel:hover, QPushButton#cancel:focus { color: #ff9696; border-color: #c56262; }
-QPushButton:disabled, QPushButton#subtitle:disabled, QComboBox:disabled {
+QPushButton:disabled, QPushButton#subtitle:disabled, QPushButton#quiet:disabled, QComboBox:disabled {
     color: #788491; border-color: #303840; background: #191e24;
 }
 QCheckBox { spacing: 8px; }

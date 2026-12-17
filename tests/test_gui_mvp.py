@@ -207,6 +207,8 @@ def test_inspect_off_thread_and_submit_choices(window, controller, engine, app, 
     assert not window.add_button.isEnabled()
     wait_for(lambda: not controller.busy)
     assert not cache.exists()
+    assert window.activity.table.rowCount() == 0
+    assert window.input_hint.text() == "Video inspected"
     assert window.quality.currentText() == "Best"
     assert window.quality.count() == 3
     assert "1080p" in window.quality.itemText(1)
@@ -230,7 +232,8 @@ def test_inspect_off_thread_and_submit_choices(window, controller, engine, app, 
     assert request.cookies == CookieSettings("edge")
     assert window.source.text() == ""
     assert window.subtitle_button.text() == "Off"
-    assert window.activity.table.rowCount() == 2
+    assert window.activity.table.rowCount() == 1
+    assert window.activity.table.item(0, 1).text() == "Completed"
 
 
 def test_stale_inspection_cannot_change_new_target(window, engine, controller, tmp_path):
@@ -259,7 +262,8 @@ def test_inspection_failure_renders_and_reenables(window, controller, engine):
     wait_for(lambda: not controller.busy)
     assert window.message.text() == error.message and window.message.isVisible()
     assert window.inspect_button.isEnabled() and window.add_button.isEnabled()
-    assert window.activity.table.item(0, 1).text() == "Failed"
+    assert window.input_hint.text() == "Inspection failed"
+    assert window.activity.table.rowCount() == 0
 
 
 def test_cancel_inspection_before_context_returns(controller, engine):
@@ -307,18 +311,21 @@ def test_mode_folder_and_playlist(window, controller, engine, tmp_path, monkeypa
 def test_file_input_batch_and_invalid_selections(window, engine, controller, tmp_path):
     window.source.setText("invalid")
     window.add_button.click()
-    assert window.message.isVisible()
+    wait_for(window.message.isVisible)
+    assert "valid HTTP" in window.message.text()
     links = tmp_path / "input file.txt"
     links.write_text(f"# ignore\n{URL}\n{OTHER}\n", encoding="utf-8")
     window.source.setText(str(links))
     window.inspect_button.click()
+    wait_for(lambda: "Inspect one video" in window.message.text())
     engine.inspect.assert_not_called()
     window.playlist.click()
     window.add_button.click()
+    wait_for(lambda: "one link for a playlist" in window.message.text())
     assert not controller.jobs
     window.playlist.click()
     window.add_button.click()
-    wait_for(lambda: not controller.busy)
+    wait_for(lambda: engine.download.called and not controller.busy)
     assert engine.download.call_args.args[0].targets == (URL, OTHER)
 
 

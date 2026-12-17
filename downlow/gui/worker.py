@@ -1,11 +1,13 @@
 """Run one core operation on a background thread without a Qt event loop."""
+import re
+from collections import deque
 from dataclasses import dataclass, field
 from threading import Event, Lock
 
 from PySide6.QtCore import QObject, QThread, QTimer, Signal, Slot
 
 from downlow import (
-    Cancelled, CompletedEvent, CookieSettings, DownloadEngine, DownloadError,
+    Cancelled, CompletedEvent, CookieSettings, DiagnosticEvent, DownloadEngine, DownloadError,
     DownloadEvent, DownloadRequest, DownloadResult, DownloadStatus, ErrorCode,
     ErrorEvent, InspectionError, ProgressEvent, StageEvent, StartedEvent,
     VideoMetadata, WarningEvent,
@@ -71,6 +73,7 @@ class JobWorker(QThread):
         self.request = request
         self.cancel_event = Event()
         self.remember_browser: str | None = None
+        self._diagnostics: deque[str] = deque(maxlen=64)
         self._last_error: DownloadError | None = None
         self._completed = False
         self._progress_lock = Lock()
@@ -86,6 +89,10 @@ class JobWorker(QThread):
     def cancel(self) -> None:
         # A queued slot cannot interrupt a synchronous engine call.
         self.cancel_event.set()
+
+    @property
+    def diagnostics(self) -> str:
+        return "\n".join(self._diagnostics)[-16384:]
 
     def _retry(self, error: DownloadError) -> str | None:
         if self.cancel_event.is_set():
@@ -106,6 +113,14 @@ class JobWorker(QThread):
             self.progress.emit(latest)
 
     def _forward(self, event: DownloadEvent) -> None:
+        if isinstance(event, DiagnosticEvent):
+            # Keep a bounded, in-memory tail. Signed URLs and request headers
+            # should not travel into a copied error report.
+            line = re.sub(r"https?://\S+", "[URL]", event.text.strip(), flags=re.I)
+            line = re.sub(r"(?i)\b(authorization|cookie|set-cookie):.*", r"\1: [redacted]", line)
+            if line:
+                self._diagnostics.append(line[-512:])
+            return
         if isinstance(event, ProgressEvent):
             with self._progress_lock:
                 self._pending_progress = event

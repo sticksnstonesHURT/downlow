@@ -1,20 +1,22 @@
 """Desktop adapter for the shared download engine."""
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, QUrl, Slot
+from PySide6.QtCore import QSignalBlocker, QSize, Qt, QUrl, Slot
 from PySide6.QtGui import QCloseEvent, QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (
     QCheckBox, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
     QLabel, QLineEdit, QMainWindow, QPushButton, QSizePolicy, QVBoxLayout, QWidget,
 )
 
-from downlow import DownloadMode, DownloadRequest, SponsorBlock, SubtitleTrack, parse_targets
+from downlow import DownloadMode, DownloadRequest, SponsorBlock, SubtitleTrack
+from downlow.commands import ENGLISH_SUBTITLES
 
 from .activity import MODES, Activity
 from .controller import Job, JobState, QueueController
-from .dialogs import CookieDialog, SubtitleDialog
+from .dialogs import QUALITIES, SPONSORS, CookieDialog, DetailsDialog, SettingsDialog, SubtitleDialog
+from .source import SourceInput
 from .style import ACCENT, AMBER, ComboBox, ElidedLabel, apply_theme, icon
-from .worker import CookiePrompt, InspectionResult
+from .worker import CookiePrompt, InspectionRequest, InspectionResult
 
 
 class MainWindow(QMainWindow):
@@ -49,14 +51,19 @@ class MainWindow(QMainWindow):
         self._status_bar()
 
         self.activity.cancel_requested.connect(self.controller.cancel)
+        self.activity.retry_requested.connect(self.controller.retry)
+        self.activity.open_requested.connect(self._open_result)
+        self.activity.details_requested.connect(self._details)
+        self.activity.clear_button.clicked.connect(self._clear_finished)
         self.controller.job_changed.connect(self._job_changed)
+        self.controller.jobs_removed.connect(self.activity.remove_jobs)
         self.controller.inspection_ready.connect(self._inspected)
         self.controller.cookie_requested.connect(self._ask_cookies)
         self.controller.notice.connect(self._notice)
         self.controller.idle.connect(self._idle)
         for job in self.controller.jobs.values():
             self._job_changed(job)
-        self._change_mode()
+        self._apply_defaults()
         if self.controller.startup_warnings:
             self._notice(self.controller.startup_warnings[0])
         elif not self.controller.tools.yt_dlp:
@@ -75,11 +82,19 @@ class MainWindow(QMainWindow):
         title = QLabel("Downlow")
         title.setObjectName("brand")
         header.addWidget(title)
-        header.addStretch()
+        self.input_hint = ElidedLabel()
+        self.input_hint.setObjectName("hint")
+        self.input_hint.setTextFormat(Qt.TextFormat.PlainText)
+        self.input_hint.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        header.addWidget(self.input_hint, 1)
         self.open_folder = QPushButton(icon("folder"), "Open folder")
         self.open_folder.setObjectName("quiet")
         self.open_folder.clicked.connect(self._open_folder)
         header.addWidget(self.open_folder)
+        self.settings_button = QPushButton(icon("settings"), "Settings")
+        self.settings_button.setObjectName("quiet")
+        self.settings_button.clicked.connect(self._settings)
+        header.addWidget(self.settings_button)
         return header
 
     def _options(self) -> QFrame:
@@ -91,7 +106,7 @@ class MainWindow(QMainWindow):
         layout.setSpacing(15)
         top = QHBoxLayout()
         top.setSpacing(9)
-        self.source = QLineEdit()
+        self.source = SourceInput()
         self.source.setObjectName("source")
         self.source.setAccessibleName("URL or links file")
         self.source.setPlaceholderText("Paste a video URL, playlist, multiple links or a file path")
@@ -155,6 +170,9 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.message)
 
         self.paste_button.clicked.connect(self._paste)
+        self.source.feedback.connect(self.input_hint.setText)
+        self.source.failed.connect(self._notice)
+        self.source.submitted.connect(self._submit)
         self.source.textChanged.connect(self._reset_inspection)
         self.source.returnPressed.connect(self._enqueue)
         self.inspect_button.clicked.connect(self._inspect)
@@ -203,15 +221,30 @@ class MainWindow(QMainWindow):
         self.source.setFocus()
 
     @Slot()
+    def _settings(self) -> None:
+        dialog = SettingsDialog(self.controller, self)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.accepted.connect(self._apply_defaults)
+        dialog.open()
+
+    @Slot()
+    def _apply_defaults(self) -> None:
+        settings = self.controller.settings
+        with QSignalBlocker(self.mode):
+            self.mode.setCurrentIndex(self.mode.findData(DownloadMode(settings.default_mode)))
+        self._change_mode()
+        if self.controller.tools.ffmpeg:
+            preset = self.sponsor.findData(SponsorBlock(settings.default_sponsorblock))
+            self.sponsor.setCurrentIndex(max(0, preset))
+
+    @Slot()
     def _change_mode(self) -> None:
         video = self.mode.currentData() is DownloadMode.VIDEO
         previous = self.sponsor.currentData()
         self.sponsor.clear()
-        self.sponsor.addItem("Off", SponsorBlock.NONE)
-        if video:
-            self.sponsor.addItem("Mark sponsors", SponsorBlock.MARK)
-        self.sponsor.addItem("Skip sponsors", SponsorBlock.SKIP)
-        self.sponsor.addItem("Deep clean", SponsorBlock.DEEP)
+        for preset, label in SPONSORS.items():
+            if video or preset is not SponsorBlock.MARK:
+                self.sponsor.addItem(label, preset)
         if previous is not None:
             self.sponsor.setCurrentIndex(max(0, self.sponsor.findData(previous)))
         self.sponsor.setEnabled(bool(self.controller.tools.ffmpeg))
@@ -239,49 +272,68 @@ class MainWindow(QMainWindow):
         if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.absolute()))):
             self._notice("Could not open the folder. Missing folders are created when a download starts.")
 
+    @Slot(str, bool)
+    def _open_result(self, job_id: str, open_file: bool) -> None:
+        job = self.controller.jobs[job_id]
+        if not isinstance(job.request, DownloadRequest) or job.result is None:
+            return
+        files = job.result.output_files
+        path = job.request.destination
+        if files:
+            path = files[0] if open_file else files[0].parent
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.absolute()))):
+            self._notice(f"Could not open {path}")
+
+    @Slot(str)
+    def _details(self, job_id: str) -> None:
+        dialog = DetailsDialog(self.controller.jobs[job_id], self)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.open()
+
+    @Slot()
+    def _clear_finished(self) -> None:
+        if any(job.error and job.error.message == self.message.text() for job in self.controller.jobs.values()):
+            self._notice("")
+        self.controller.clear_finished()
+
     @Slot()
     def _reset_inspection(self) -> None:
-        # An outstanding inspection may still finish after the user edits the URL.
-        self._inspecting = None
+        self.source.cancel_submission()
+        if self._inspecting or self._snapshot:
+            self.input_hint.clear()
+        if self._inspecting:
+            previous, self._inspecting = self._inspecting, None
+            self.controller.cancel(previous)
         self._snapshot = None
-        self._subtitles = ()
         self._notice("")
+        video = self.mode.currentData() is DownloadMode.VIDEO
+        settings = self.controller.settings
         self.quality.clear()
         self.quality.addItem("Best", None)
-        for height in (2160, 1440, 1080, 720, 480):
+        for height in QUALITIES:
             self.quality.addItem(f"Up to {height}p", height)
-        self.subtitle_button.setText("Off")
-        video = self.mode.currentData() is DownloadMode.VIDEO
+        if video:
+            self._select_quality(settings.default_quality)
+        self._subtitles = ENGLISH_SUBTITLES if video and settings.default_subtitles == "en" else ()
+        self.subtitle_button.setText("English" if self._subtitles else "Off")
         self.quality.setEnabled(video)
         self.subtitle_button.setEnabled(video)
+        self.inspect_button.setText("Inspect")
         self.inspect_button.setEnabled(video and not self.playlist.isChecked())
         self.add_button.setEnabled(True)
 
-    def _targets(self) -> tuple[str, ...]:
-        try:
-            targets, _ = parse_targets(self.source.text())
-        except (OSError, ValueError, RuntimeError) as exc:
-            self._notice(f"Could not read the links file. {exc}")
-            return ()
-        if not targets:
-            self._notice("Enter a valid HTTP or HTTPS URL, or choose a file containing links.")
-            self.source.setFocus()
-        return targets
+    def _select_quality(self, height: int | None) -> None:
+        if height is not None:
+            if self.quality.findData(height) < 0:
+                self.quality.addItem(f"Up to {height}p", height)
+            self.quality.setCurrentIndex(self.quality.findData(height))
 
     @Slot()
     def _inspect(self) -> None:
-        targets = self._targets()
-        if not targets:
+        if self._inspecting:
+            self.controller.cancel(self._inspecting)
             return
-        if len(targets) != 1:
-            self._notice("Inspect one video at a time. You can add multiple links directly to the queue.")
-            return
-        self._reset_inspection()
-        self.inspect_button.setEnabled(False)
-        self.quality.setEnabled(False)
-        self.subtitle_button.setEnabled(False)
-        self.add_button.setEnabled(False)
-        self._inspecting = self.controller.inspect(targets[0])
+        self.source.submit(inspect=True)
 
     @Slot(InspectionResult)
     def _inspected(self, result: InspectionResult) -> None:
@@ -295,8 +347,14 @@ class MainWindow(QMainWindow):
             if option.label and label != option.label:
                 label += f" ({option.label})"
             self.quality.addItem(label, option.height)
+        settings = self.controller.settings
+        self._select_quality(result.metadata.resolve_height(settings.default_quality))
+        if settings.default_subtitles == "en":
+            self._subtitles = tuple(t for t in result.metadata.subtitles if t.code in ("en", "en-orig"))
+            self.subtitle_button.setText("English" if self._subtitles else "Off")
         if not result.metadata.subtitles:
             self.subtitle_button.setText("Unavailable")
+        self.input_hint.setText(result.metadata.title or "Video inspected")
 
     @Slot()
     def _pick_subtitles(self) -> None:
@@ -317,48 +375,84 @@ class MainWindow(QMainWindow):
 
     @Slot()
     def _enqueue(self) -> None:
-        if self._inspecting:
+        if not self._inspecting:
+            self.source.submit(inspect=False)
+
+    @Slot(tuple, bool)
+    def _submit(self, targets: tuple[str, ...], inspect: bool) -> None:
+        if self._closing or self._inspecting:
             return
-        targets = self._targets()
-        if not targets:
+        if inspect:
+            if len(targets) != 1:
+                self._notice("Inspect one video at a time. You can add multiple links directly to the queue.")
+                return
+            self._reset_inspection()
+            self.inspect_button.setText("Cancel")
+            self.quality.setEnabled(False)
+            self.subtitle_button.setEnabled(False)
+            self.add_button.setEnabled(False)
+            self.input_hint.setText("Inspection queued" if self.controller.busy else "Inspecting…")
+            self._inspecting = self.controller.inspect(targets[0])
             return
         if self.playlist.isChecked() and len(targets) != 1:
             self._notice("Use one link for a playlist, or turn off Playlist for a batch.")
             return
         mode = self.mode.currentData()
-        cookies = self.controller.settings.cookies
+        settings = self.controller.settings
+        cookies = settings.cookies
+        title = ""
         if self._snapshot:
             if targets != (self._snapshot.url,):
                 self._reset_inspection()
                 self._notice("The links file changed. Inspect the new target before using its options.")
                 return
             cookies = self._snapshot.cookies
+            title = self._snapshot.metadata.title
         request = DownloadRequest(
             targets, self.controller.output_dir(mode), mode,
             playlist=self.playlist.isChecked(), quality=self.quality.currentData(),
             subtitles=self._subtitles, sponsorblock=self.sponsor.currentData(), cookies=cookies,
+            rate_limit=settings.rate_limit, container=settings.container,
         )
-        self.controller.enqueue(request)
+        self.controller.enqueue(request, title=title)
         self.source.clear()
         self.source.setFocus()
 
     @Slot(Job)
     def _job_changed(self, job: Job) -> None:
-        self.activity.refresh(job)
-        if job.job_id == self._inspecting and job.result is not None:
-            self._inspecting = None
-            self.inspect_button.setEnabled(True)
-            self.quality.setEnabled(True)
-            self.subtitle_button.setEnabled(self._snapshot is None or bool(self._snapshot.metadata.subtitles))
-            self.add_button.setEnabled(True)
         if job.state is JobState.CANCELLING and self._cookie_dialog:
             self._cookie_dialog.reject()
+        if isinstance(job.request, InspectionRequest):
+            if job.job_id == self._inspecting:
+                self._inspection_changed(job)
+            return
+        self.activity.refresh(job)
         if job.error:
             self._notice(job.error.message)
-        pending = sum(j.state is JobState.QUEUED for j in self.controller.jobs.values())
+        elif job.state is JobState.QUEUED:
+            self._notice("")
+        pending = sum(j.state is JobState.QUEUED and isinstance(j.request, DownloadRequest)
+                      for j in self.controller.jobs.values())
         self.activity.summary.setText(f"{pending} waiting" if pending else "")
         if job.state is not JobState.QUEUED:
             self.statusBar().showMessage(job.state.value)
+
+    def _inspection_changed(self, job: Job) -> None:
+        if job.result is None:
+            self.input_hint.setText(job.state.value + "…")
+            self.statusBar().showMessage(job.state.value)
+            self.inspect_button.setEnabled(job.cancellable)
+            return
+        self._inspecting = None
+        self.inspect_button.setText("Inspect")
+        self.inspect_button.setEnabled(True)
+        self.quality.setEnabled(True)
+        self.subtitle_button.setEnabled(self._snapshot is None or bool(self._snapshot.metadata.subtitles))
+        self.add_button.setEnabled(True)
+        if job.state is not JobState.COMPLETED:
+            self.input_hint.setText("Inspection " + job.state.value.lower())
+        if job.error:
+            self._notice(job.error.message)
 
     @Slot(CookiePrompt)
     def _ask_cookies(self, prompt: CookiePrompt) -> None:
@@ -381,6 +475,7 @@ class MainWindow(QMainWindow):
             self.close()
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        self.source.invalidate()
         if self.controller.busy:
             event.ignore()
             self._closing = True

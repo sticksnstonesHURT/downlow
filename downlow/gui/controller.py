@@ -9,9 +9,9 @@ from PySide6.QtCore import QObject, Qt, Signal, Slot
 
 from downlow import (
     CompletedEvent, DownloadEngine, DownloadError, DownloadEvent, DownloadMode,
-    DownloadRequest, DownloadResult, DownloadStatus, ErrorEvent, ProgressEvent,
+    DownloadRequest, DownloadResult, DownloadStatus, ErrorEvent, ProgressEvent, Settings,
     Stage, StageEvent, StartedEvent, WarningEvent, discover_tools, load_settings,
-    save_cookie_browser,
+    save_cookie_browser, save_settings,
 )
 
 from .worker import CookiePrompt, InspectionRequest, InspectionResult, JobWorker
@@ -51,6 +51,8 @@ class Job:
     warning: str = ""
     error: DownloadError | None = None
     result: DownloadResult | None = None
+    title: str = ""
+    diagnostics: str = ""
 
     @property
     def cancellable(self) -> bool:
@@ -59,6 +61,7 @@ class Job:
 
 class QueueController(QObject):
     job_changed = Signal(Job)
+    jobs_removed = Signal(object)
     inspection_ready = Signal(InspectionResult)
     cookie_requested = Signal(CookiePrompt)
     notice = Signal(str)
@@ -93,17 +96,38 @@ class QueueController(QObject):
         else:
             self.settings = replace(self.settings, music_dir=path)
 
+    def preferences(self) -> Settings:
+        # Keep temporary environment overrides out of the saved preferences.
+        return load_settings(self.config_file, environ={}, warn=self.notice.emit)
+
+    def save_preferences(self, settings: Settings) -> None:
+        save_settings(settings, self.config_file)
+        self.settings = load_settings(self.config_file, warn=self.notice.emit)
+
     def inspect(self, url: str) -> str:
         return self.enqueue(InspectionRequest(url, self.settings.cookies))
 
-    def enqueue(self, request: DownloadRequest | InspectionRequest) -> str:
-        job = Job(uuid4().hex, request)
+    def enqueue(self, request: DownloadRequest | InspectionRequest, *, title: str = "") -> str:
+        job = Job(uuid4().hex, request, title=title)
         self.jobs[job.job_id] = job
         self._pending.append(job.job_id)
         self.job_changed.emit(job)
         if not self.busy:
             self._start_next()
         return job.job_id
+
+    @Slot(str)
+    def retry(self, job_id: str) -> None:
+        job = self.jobs.get(job_id)
+        if job and job.state in (JobState.CANCELLED, JobState.FAILED, JobState.PARTIAL):
+            self.enqueue(job.request, title=job.title)
+
+    @Slot()
+    def clear_finished(self) -> None:
+        removed = tuple(key for key, job in self.jobs.items() if job.result is not None)
+        for key in removed:
+            del self.jobs[key]
+        self.jobs_removed.emit(removed)
 
     def _start_next(self) -> None:
         if not self._pending:
@@ -124,8 +148,8 @@ class QueueController(QObject):
         worker.start()
 
     def cancel(self, job_id: str) -> None:
-        job = self.jobs[job_id]
-        if not job.cancellable:
+        job = self.jobs.get(job_id)
+        if job is None or not job.cancellable:
             return
         if self._worker and self._worker.job_id == job_id:
             self._worker.cancel()
@@ -164,11 +188,19 @@ class QueueController(QObject):
 
     @Slot(object)
     def _on_event(self, event: DownloadEvent) -> None:
-        job = self.jobs[event.job_id]
+        job = self.jobs.get(event.job_id)
+        if job is None:
+            return
         if isinstance(event, CompletedEvent):
             job.result = event.result
             job.state = _OUTCOMES[event.result.status]
             job.error = event.result.error
+            # The row may be cleared as soon as we publish its terminal state.
+            worker = self._worker
+            if worker and job.state in (JobState.FAILED, JobState.PARTIAL):
+                job.diagnostics = worker.diagnostics
+            if worker and worker.remember_browser and job.state is JobState.COMPLETED:
+                self._remember_browser(worker.remember_browser)
         elif not job.cancellable:
             return
         elif isinstance(event, StartedEvent):
@@ -184,19 +216,19 @@ class QueueController(QObject):
             job.error = event.error
         self.job_changed.emit(job)
 
+    def _remember_browser(self, browser: str) -> None:
+        try:
+            save_cookie_browser(browser, self.config_file)
+            saved = load_settings(self.config_file, warn=self.notice.emit)
+            self.settings = replace(self.settings, cookies=saved.cookies)
+        except OSError as exc:
+            self.notice.emit(f"Could not save browser preference: {exc}")
+
     @Slot()
     def _on_finished(self) -> None:
         # Qt delivers queued events from this worker in order, including completion.
         worker = self._worker
         assert worker is not None
-        job = self.jobs[worker.job_id]
-        if worker.remember_browser and job.state is JobState.COMPLETED:
-            try:
-                save_cookie_browser(worker.remember_browser, self.config_file)
-                saved = load_settings(self.config_file, warn=self.notice.emit)
-                self.settings = replace(self.settings, cookies=saved.cookies)
-            except OSError as exc:
-                self.notice.emit(f"Could not save browser preference: {exc}")
         worker.deleteLater()
         self._worker = None
         self._start_next()
