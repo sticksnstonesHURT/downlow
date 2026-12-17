@@ -325,7 +325,10 @@ def main() -> int:
             choice, DownloadMode.AUDIO_MP3
         )
 
-    request = DownloadRequest(tuple(targets), destination, mode, playlist=is_playlist, cookies=cfg.cookies)
+    request = DownloadRequest(
+        tuple(targets), destination, mode, playlist=is_playlist, cookies=cfg.cookies,
+        rate_limit=cfg.rate_limit, container=cfg.container,
+    )
     prompted_browser = None
 
     def retry(error: DownloadError) -> str | None:

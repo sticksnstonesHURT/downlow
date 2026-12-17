@@ -1,15 +1,30 @@
 """Load per-job settings and serialize preference updates within this process."""
 import json
 import os
+import re
 import tempfile
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from threading import Lock
 
-from .models import CookieSettings, Settings
+from .models import CookieSettings, DownloadMode, Settings, SponsorBlock
 
 VALID_BROWSERS = ("firefox", "chrome", "edge", "brave", "opera", "vivaldi", "chromium", "safari")
+VIDEO_CONTAINERS = ("mkv", "mp4")
 _lock = Lock()
+
+
+def valid_rate_limit(value: str) -> bool:
+    """Accept unlimited or a positive yt-dlp byte rate, including decimal units."""
+    if value == "":
+        return True
+    if not isinstance(value, str) or len(value) > 32:
+        return False
+    match = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)([KMGTPEZY]?)", value, re.I | re.ASCII)
+    if not match:
+        return False
+    units = ("", "K", "M", "G", "T", "P", "E", "Z", "Y")
+    return float(match[1]) * 1024 ** units.index(match[2].upper()) >= 1
 
 
 def config_path() -> Path:
@@ -63,19 +78,34 @@ def load_settings(
         warn(warning)
 
     def value(key: str, variable: str) -> str:
-        return env.get(variable) or data.get(key) or defaults[key]
+        raw = env.get(variable) or data.get(key)
+        return raw if isinstance(raw, str) and raw else defaults[key]
 
+    def choice(key: str, options: tuple[str, ...], default: str) -> str:
+        raw = data.get(key)
+        name = raw.strip().lower() if isinstance(raw, str) else ""
+        return name if name in options else default
+
+    limit = data.get("rate_limit")
+    limit = limit.strip() if isinstance(limit, str) else ""
+    quality = data.get("default_quality")
     return Settings(
         video_dir=Path(value("video_dir", "YT_VIDEO_DIR")).expanduser(),
         music_dir=Path(value("music_dir", "YT_MUSIC_DIR")).expanduser(),
         cookies=CookieSettings(
-            str(value("cookies_from_browser", "YT_COOKIES_BROWSER")).strip().lower(),
-            str(value("cookies_file", "YT_COOKIES_FILE")).strip(),
+            value("cookies_from_browser", "YT_COOKIES_BROWSER").strip().lower(),
+            value("cookies_file", "YT_COOKIES_FILE").strip(),
         ),
+        rate_limit=limit if valid_rate_limit(limit) else "",
+        container=choice("container", VIDEO_CONTAINERS, "mkv"),
+        default_mode=choice("default_mode", tuple(mode.value for mode in DownloadMode), "video"),
+        default_quality=quality if type(quality) is int and quality > 0 else None,
+        default_subtitles=choice("default_subtitles", ("off", "en"), "off"),
+        default_sponsorblock=choice("default_sponsorblock", tuple(p.value for p in SponsorBlock), "none"),
     )
 
 
-def save_cookie_browser(browser: str, config_file: Path | None = None) -> None:
+def _update(config_file: Path | None, changes: dict) -> None:
     path = config_file or config_path()
     with _lock:
         try:
@@ -83,8 +113,28 @@ def save_cookie_browser(browser: str, config_file: Path | None = None) -> None:
         except (FileNotFoundError, ValueError):
             loaded = {}
         data = loaded if isinstance(loaded, dict) else {}
-        data["cookies_from_browser"] = browser
+        data.update(changes)
         _write(path, data)
+
+
+def save_cookie_browser(browser: str, config_file: Path | None = None) -> None:
+    _update(config_file, {"cookies_from_browser": browser})
+
+
+def save_settings(settings: Settings, config_file: Path | None = None) -> None:
+    """Replace known preferences atomically while keeping unrelated JSON keys."""
+    _update(config_file, {
+        "video_dir": str(settings.video_dir),
+        "music_dir": str(settings.music_dir),
+        "cookies_from_browser": settings.cookies.browser,
+        "cookies_file": settings.cookies.file,
+        "rate_limit": settings.rate_limit,
+        "container": settings.container,
+        "default_mode": settings.default_mode,
+        "default_quality": settings.default_quality,
+        "default_subtitles": settings.default_subtitles,
+        "default_sponsorblock": settings.default_sponsorblock,
+    })
 
 
 def resolve_cookies(

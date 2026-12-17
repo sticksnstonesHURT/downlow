@@ -1,6 +1,7 @@
 """Pure yt-dlp argument builders."""
 from pathlib import Path
 
+from .config import VIDEO_CONTAINERS, valid_rate_limit
 from .models import DownloadMode, DownloadRequest, SponsorBlock, SubtitleTrack, ToolSet
 from .progress import PROGRESS_ARGS
 from .targets import TargetKind, classify
@@ -26,6 +27,10 @@ def validate_options(request: DownloadRequest, tools: ToolSet) -> None:
         raise ValueError("Playlist mode requires one URL.")
     if not isinstance(request.mode, DownloadMode) or not isinstance(request.sponsorblock, SponsorBlock):
         raise ValueError("Invalid download mode or SponsorBlock preset.")
+    if not valid_rate_limit(request.rate_limit):
+        raise ValueError("Invalid speed limit.")
+    if request.container not in VIDEO_CONTAINERS:
+        raise ValueError("Invalid video container.")
     if request.mode is DownloadMode.VIDEO:
         if not tools.ffmpeg:
             raise FileNotFoundError("FFmpeg is required for video merging and embedding.")
@@ -51,7 +56,7 @@ def _media_args(request: DownloadRequest, tools: ToolSet) -> list[str]:
 
     limit = f"[height<={request.quality}]" if request.quality else ""
     selector = f"bestvideo{limit}+bestaudio/best{limit}"
-    args = ["-f", selector, "--merge-output-format", "mkv", "--embed-thumbnail", "--embed-metadata"]
+    args = ["-f", selector, "--merge-output-format", request.container, "--embed-thumbnail", "--embed-metadata"]
     if request.subtitles:
         if any(not sub.is_auto for sub in request.subtitles):
             args.append("--write-subs")
@@ -70,7 +75,12 @@ def download_command(
 ) -> list[str]:
     validate_options(request, tools)
     assert tools.yt_dlp
-    args = [tools.yt_dlp, "--socket-timeout", "30", *PROGRESS_ARGS]
+    args = [
+        tools.yt_dlp, "--socket-timeout", "30", "--continue", "--retries", "10",
+        "--fragment-retries", "10", *PROGRESS_ARGS,
+    ]
+    if request.rate_limit:
+        args += ["--limit-rate", request.rate_limit]
     name = "%(title).150B.%(ext)s"
     if request.playlist:
         template = request.destination / "%(playlist_title)s" / ("%(playlist_index)02d - " + name)

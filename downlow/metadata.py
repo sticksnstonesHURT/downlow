@@ -85,7 +85,10 @@ def parse_metadata(info: object) -> VideoMetadata:
         for code, values in auto.items():
             if code.endswith("-orig") or (code == "en" and "en-orig" not in auto and "en" not in manual):
                 tracks.append(_track(code, values, True))
-    return VideoMetadata(_resolutions(info.get("formats")), tuple(tracks))
+    title = info.get("title")
+    return VideoMetadata(
+        _resolutions(info.get("formats")), tuple(tracks), title.strip() if isinstance(title, str) else "",
+    )
 
 
 @contextmanager

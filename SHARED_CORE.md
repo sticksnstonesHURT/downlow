@@ -2,7 +2,8 @@
 
 The CLI entrypoint remains `yt.py` (packaged as `yt`). Python clients import
 `downlow`. The runtime uses the standard library and the same external binaries
-as the CLI. There is no GUI or terminal dependency in the package.
+as the CLI. The optional PySide6 client lives in `downlow.gui`. Importing
+`downlow` or running `yt.py` does not require Qt.
 
 ## Single video
 
@@ -21,12 +22,12 @@ def download_video(url, emit):
     with engine.inspect(url, cookies=settings.cookies, cancel=cancel, emit=emit) as info:
         request = DownloadRequest(
             (url,), settings.video_dir, quality=info.metadata.resolve_height(1080),
-            cookies=info.cookies,
+            cookies=info.cookies, rate_limit=settings.rate_limit, container=settings.container,
         )
         return engine.download(request, inspection=info, cancel=cancel, emit=emit)
 ```
 
-Inspection is optional. It exposes resolutions, estimated sizes and subtitle
+Inspection is optional. It exposes the title, resolutions, estimated sizes and subtitle
 tracks. Keep its context open while using the cached file. A different URL,
 changed credentials or a closed context triggers a fresh URL download.
 Inspection raises `InspectionError` with a structured `error`, or `Cancelled`.
@@ -66,8 +67,15 @@ links that need a user choice. A request always specifies the destination.
 
 ## CLI compatibility and validation
 
-Flags, output templates, configuration keys and `~/.yt-cli/config.json`
-are unchanged. Preference writes now use atomic replacement. Downloads
+CLI flags, prompts, output templates and the original four keys in
+`~/.yt-cli/config.json` remain compatible. `save_settings()` updates the file
+atomically and preserves unknown keys. Both clients honor optional `rate_limit`
+(empty for unlimited, or a value like `500K`) and `container` (`mkv` or `mp4`)
+settings. The container applies to video merges. The GUI also reads
+`default_mode`, `default_quality`, `default_subtitles` and `default_sponsorblock`.
+The CLI keeps its interactive choices. Download commands explicitly request
+`--continue --retries 10 --fragment-retries 10` for resumable transfers.
+Downloads
 add `--newline`, `--progress` and download/postprocess `--progress-template`
 options. The CLI renders transfer statistics itself. Noninteractive output
 uses one line per update. Invalid internal records are suppressed.

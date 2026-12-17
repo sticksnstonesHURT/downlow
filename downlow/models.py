@@ -15,6 +15,12 @@ class Settings:
     video_dir: Path
     music_dir: Path
     cookies: CookieSettings
+    rate_limit: str = ""
+    container: str = "mkv"
+    default_mode: str = "video"
+    default_quality: int | None = None
+    default_subtitles: str = "off"
+    default_sponsorblock: str = "none"
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,6 +62,8 @@ class DownloadRequest:
     subtitles: tuple[SubtitleTrack, ...] = ()
     sponsorblock: SponsorBlock = SponsorBlock.NONE
     cookies: CookieSettings = CookieSettings()
+    rate_limit: str = ""
+    container: str = "mkv"
 
     @property
     def single(self) -> bool:
@@ -73,6 +81,7 @@ class Resolution:
 class VideoMetadata:
     resolutions: tuple[Resolution, ...]
     subtitles: tuple[SubtitleTrack, ...]
+    title: str = ""
 
     def resolve_height(self, height: int | None) -> int | None:
         """Prefer an exact stream height over a YouTube display label."""
