@@ -3,7 +3,7 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractItemView, QFrame, QHBoxLayout, QHeaderView, QLabel, QProgressBar,
-    QPushButton, QStackedLayout, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QPushButton, QSizePolicy, QStackedLayout, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from downlow import DownloadMode
@@ -93,18 +93,20 @@ class Activity(QFrame):
         self.stack = QStackedLayout()
         layout.addLayout(self.stack)
         empty = QWidget()
+        empty.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Ignored)
         center = QVBoxLayout(empty)
-        symbol = QLabel()
-        symbol.setObjectName("emptyIcon")
-        symbol.setFixedSize(54, 54)
-        symbol.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        symbol.setPixmap(icon("queue", ACCENT).pixmap(28, 28))
+        center.setContentsMargins(0, 0, 0, 0)
+        self.symbol = QLabel()
+        self.symbol.setObjectName("emptyIcon")
+        self.symbol.setFixedSize(54, 54)
+        self.symbol.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.symbol.setPixmap(icon("queue", ACCENT).pixmap(28, 28))
         heading = QLabel("Your queue is empty")
         heading.setObjectName("heading")
         hint = QLabel("Add a link above to start downloading.")
         hint.setObjectName("hint")
         center.addStretch()
-        center.addWidget(symbol, alignment=Qt.AlignmentFlag.AlignCenter)
+        center.addWidget(self.symbol, alignment=Qt.AlignmentFlag.AlignCenter)
         center.addSpacing(5)
         center.addWidget(heading, alignment=Qt.AlignmentFlag.AlignCenter)
         center.addWidget(hint, alignment=Qt.AlignmentFlag.AlignCenter)
@@ -127,6 +129,10 @@ class Activity(QFrame):
         for column, width in enumerate((140, 165, 112, 82, 96), start=1):
             self.table.setColumnWidth(column, width)
         self.stack.addWidget(self.table)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self.symbol.setVisible(self.height() >= 190)
 
     def _add(self, job: Job) -> int:
         row = self.table.rowCount()

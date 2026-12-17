@@ -1,7 +1,7 @@
 """Shared colors, line icons and native control styling for the desktop client."""
-from PySide6.QtCore import QPoint
+from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QColor, QIcon, QPainter, QPalette, QPen, QPixmap, QPolygon
-from PySide6.QtWidgets import QApplication, QComboBox, QWidget
+from PySide6.QtWidgets import QApplication, QComboBox, QLabel, QWidget
 
 ACCENT = "#65debc"
 MUTED = "#a1afbe"
@@ -28,6 +28,17 @@ def icon(name: str, color: str = MUTED) -> QIcon:
     image = QPixmap()
     image.loadFromData(svg.encode(), "SVG")
     return QIcon(image)
+
+
+class ElidedLabel(QLabel):
+    """Keep the full plain text available to assistive technologies."""
+
+    def paintEvent(self, event) -> None:
+        area = self.contentsRect()
+        text = self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, area.width())
+        with QPainter(self) as painter:
+            painter.setPen(self.palette().color(self.foregroundRole()))
+            painter.drawText(area, self.alignment(), text)
 
 
 class ComboBox(QComboBox):

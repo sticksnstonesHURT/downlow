@@ -5,6 +5,8 @@ import sys
 
 def main() -> int:
     try:
+        from PySide6.QtCore import Qt
+        from PySide6.QtGui import QGuiApplication
         from PySide6.QtWidgets import QApplication
     except ModuleNotFoundError as exc:
         if exc.name != "PySide6":
@@ -14,6 +16,7 @@ def main() -> int:
 
     from downlow.gui.main_window import MainWindow
 
+    QGuiApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication(sys.argv)
     app.setApplicationName("Downlow")
     app.setStyle("Fusion")

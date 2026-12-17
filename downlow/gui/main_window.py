@@ -13,7 +13,7 @@ from downlow import DownloadMode, DownloadRequest, SponsorBlock, SubtitleTrack, 
 from .activity import MODES, Activity
 from .controller import Job, JobState, QueueController
 from .dialogs import CookieDialog, SubtitleDialog
-from .style import ACCENT, AMBER, ComboBox, apply_theme, icon
+from .style import ACCENT, AMBER, ComboBox, ElidedLabel, apply_theme, icon
 from .worker import CookiePrompt, InspectionResult
 
 
@@ -28,15 +28,20 @@ class MainWindow(QMainWindow):
         self._closing = False
         self.setWindowTitle("Downlow")
         self.setWindowIcon(icon("download", ACCENT))
-        self.resize(1040, 680)
-        self.setMinimumSize(810, 540)
+        self.setMinimumSize(800, 500)
+        # Qt reports logical pixels, including on monitors with fractional scaling.
+        screen = QGuiApplication.primaryScreen()
+        if screen:
+            available = screen.availableGeometry()
+            initial = QSize(round(available.width() * 0.60), round(available.height() * 0.72))
+            self.resize(initial.boundedTo(QSize(1320, 900)).expandedTo(self.minimumSize()))
         apply_theme(self)
 
         root = QWidget()
         self.setCentralWidget(root)
         layout = QVBoxLayout(root)
-        layout.setContentsMargins(24, 19, 24, 17)
-        layout.setSpacing(16)
+        layout.setContentsMargins(24, 16, 24, 12)
+        layout.setSpacing(12)
         layout.addLayout(self._header())
         layout.addWidget(self._options())
         self.activity = Activity()
@@ -80,7 +85,7 @@ class MainWindow(QMainWindow):
     def _options(self) -> QFrame:
         panel = QFrame()
         panel.setObjectName("panel")
-        panel.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        panel.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(18, 18, 18, 18)
         layout.setSpacing(15)
@@ -127,7 +132,7 @@ class MainWindow(QMainWindow):
             field.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
             fields.addWidget(label, 0, column)
             fields.addWidget(field, 1, column)
-            fields.setColumnStretch(column, (12, 9, 10, 13)[column])
+            fields.setColumnStretch(column, (12, 11, 9, 12)[column])
         fields.addWidget(self.playlist, 1, 4)
         layout.addLayout(fields)
 
@@ -142,10 +147,10 @@ class MainWindow(QMainWindow):
         folder.addWidget(self.folder, 1)
         folder.addWidget(self.browse_button)
         layout.addLayout(folder)
-        self.message = QLabel()
+        self.message = ElidedLabel()
         self.message.setObjectName("error")
         self.message.setTextFormat(Qt.TextFormat.PlainText)
-        self.message.setWordWrap(True)
+        self.message.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.message.hide()
         layout.addWidget(self.message)
 
@@ -183,7 +188,8 @@ class MainWindow(QMainWindow):
 
     @Slot(str)
     def _notice(self, text: str) -> None:
-        self.message.setText(text)
+        self.message.setText(" ".join(text.splitlines()))
+        self.message.setToolTip(text)
         self.message.setVisible(bool(text))
         self.message.parentWidget().updateGeometry()
 
@@ -229,10 +235,9 @@ class MainWindow(QMainWindow):
     @Slot()
     def _open_folder(self) -> None:
         path = self.controller.output_dir(self.mode.currentData())
-        if not path.is_dir():
-            self._notice("The output folder will be created when a download starts.")
-        elif not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.absolute()))):
-            self._notice("Could not open the output folder.")
+        # Let the desktop handle network drives without first probing the path here.
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.absolute()))):
+            self._notice("Could not open the folder. Missing folders are created when a download starts.")
 
     @Slot()
     def _reset_inspection(self) -> None:

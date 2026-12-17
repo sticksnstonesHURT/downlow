@@ -1,8 +1,8 @@
 """Run one core operation on a background thread without a Qt event loop."""
 from dataclasses import dataclass, field
-from threading import Event
+from threading import Event, Lock
 
-from PySide6.QtCore import QObject, QThread, Signal
+from PySide6.QtCore import QObject, QThread, QTimer, Signal, Slot
 
 from downlow import (
     Cancelled, CompletedEvent, CookieSettings, DownloadEngine, DownloadError,
@@ -50,7 +50,7 @@ class CookiePrompt:
 
 
 class JobWorker(QThread):
-    """One-shot worker. Only the cancellation token is written by the caller."""
+    """One-shot worker with a single pending progress sample per job."""
 
     job_started = Signal(StartedEvent)
     stage_changed = Signal(StageEvent)
@@ -73,6 +73,15 @@ class JobWorker(QThread):
         self.remember_browser: str | None = None
         self._last_error: DownloadError | None = None
         self._completed = False
+        self._progress_lock = Lock()
+        self._pending_progress: ProgressEvent | None = None
+        # The QThread object and this timer live on the GUI thread. Sampling
+        # here avoids posting a Qt event for every line from the child process.
+        self._timer = QTimer(self)
+        self._timer.setInterval(100)
+        self._timer.timeout.connect(self._flush_progress)
+        self.started.connect(self._timer.start)
+        self.finished.connect(self._timer.stop)
 
     def cancel(self) -> None:
         # A queued slot cannot interrupt a synchronous engine call.
@@ -88,13 +97,27 @@ class JobWorker(QThread):
             self.remember_browser = browser
         return browser
 
+    @Slot()
+    def _flush_progress(self) -> None:
+        with self._progress_lock:
+            latest = self._pending_progress
+            self._pending_progress = None
+        if latest is not None:
+            self.progress.emit(latest)
+
     def _forward(self, event: DownloadEvent) -> None:
+        if isinstance(event, ProgressEvent):
+            with self._progress_lock:
+                self._pending_progress = event
+            if event.finished:
+                self._flush_progress()
+            return
+        if isinstance(event, (StageEvent, WarningEvent, ErrorEvent, CompletedEvent)):
+            self._flush_progress()
         if isinstance(event, StartedEvent):
             self.job_started.emit(event)
         elif isinstance(event, StageEvent):
             self.stage_changed.emit(event)
-        elif isinstance(event, ProgressEvent):
-            self.progress.emit(event)
         elif isinstance(event, WarningEvent):
             self.warning.emit(event)
         elif isinstance(event, ErrorEvent):
@@ -136,6 +159,7 @@ class JobWorker(QThread):
             result = DownloadResult(DownloadStatus.FAILED, 1, error)
 
         if not self._completed:
+            self._flush_progress()
             if result.error and result.error != self._last_error:
                 self.error.emit(ErrorEvent(self.job_id, result.error))
             self.completed.emit(CompletedEvent(self.job_id, result))
