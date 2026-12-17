@@ -1,18 +1,17 @@
 #!/usr/bin/env python3
-import json
 import os
-import re
 import shutil
 import subprocess
 import sys
-import tempfile
+from contextlib import ExitStack
 from pathlib import Path
 
 from downlow.commands import ENGLISH_SUBTITLES, download_command, parse_quality
 from downlow.models import DownloadMode, DownloadRequest, SponsorBlock, SubtitleTrack
 from downlow.targets import TargetKind, classify, parse_targets as read_targets
 from downlow.config import VALID_BROWSERS, config_path, get_cookie_args, load_settings, save_cookie_browser
-from downlow.tools import discover_tools, get_js_runtime_args
+from downlow.metadata import MetadataError, inspect_video
+from downlow.tools import discover_tools
 
 # Enable ANSI colors on Windows terminals
 if os.name == "nt":
@@ -147,6 +146,16 @@ def parse_targets(raw_input: str) -> list[str]:
     return list(urls)
 
 
+def describe_track(track: SubtitleTrack) -> str:
+    if not track.is_auto:
+        desc = "UPLOADER PROVIDED (Human/Studio uploaded)"
+    elif track.code.endswith("-orig"):
+        desc = "YOUTUBE AUTO-GENERATED (Original spoken audio)"
+    else:
+        desc = "YOUTUBE AUTO-TRANSLATED (Robot translation to English)"
+    return f"{track.name} [tag: {track.code}]  -->  {desc}"
+
+
 def main() -> int:
     # ---------- CLI Flags ----------
     if len(sys.argv) > 1 and sys.argv[1] in ("--help", "-h"):
@@ -175,7 +184,6 @@ def main() -> int:
     video_dir = cfg.video_dir
     music_dir = cfg.music_dir
     cookie_args = get_cookie_args(cfg.cookies, warn=warn)
-    js_runtime_args = get_js_runtime_args(tools.deno)
     prompted_browser: str | None = None
 
     has_ffmpeg = bool(ffmpeg_bin)
@@ -238,10 +246,9 @@ def main() -> int:
     quality = None
     subtitles = ()
     preset = SponsorBlock.NONE
-    temp_dir: tempfile.TemporaryDirectory[str] | None = None
-    temp_json_file: Path | None = None
+    temp_json_file = None
 
-    try:
+    with ExitStack() as stack:
         # ---------- AUDIO ONLY ----------
         if is_audio_only:
             cprint("\nAudio format:", CYAN)
@@ -291,171 +298,46 @@ def main() -> int:
             url = targets[0]
             cprint("\nFetching available qualities...", YELLOW)
 
-            temp_dir = tempfile.TemporaryDirectory(prefix="yt_cli_info_")
-            temp_base = Path(temp_dir.name) / "video"
-            temp_json_file = Path(f"{temp_base}.info.json")
+            while True:
+                try:
+                    inspection = stack.enter_context(inspect_video(url, tools, cookie_args))
+                    break
+                except MetadataError as e:
+                    if not cookie_args and is_bot_or_rate_limit(e.diagnostics):
+                        chosen_browser = prompt_cookie_retry()
+                        if chosen_browser:
+                            prompted_browser = chosen_browser
+                            cookie_args = ["--cookies-from-browser", chosen_browser]
+                            cprint(f"\nRetrying with {chosen_browser} cookies...", YELLOW)
+                            continue
+                    cprint(f"ERROR: {e}", RED)
+                    for line in e.diagnostics.splitlines():
+                        if "ERROR:" in line or "WARNING:" in line:
+                            cprint(f"  {line}", RED)
+                    return 1
+                except OSError as e:
+                    cprint(f"ERROR: Could not run yt-dlp: {e}", RED)
+                    return 1
 
-            fetch_cmd = (
-                [
-                    yt_dlp_bin,
-                    "--no-playlist",
-                    "--write-info-json",
-                    "--skip-download",
-                    "--socket-timeout",
-                    "30",
-                    "-o",
-                    str(temp_base),
-                ]
-                + js_runtime_args
-                + cookie_args
-                + [url]
-            )
-            try:
-                fetch = subprocess.run(
-                    fetch_cmd,
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    timeout=60,
-                )
-            except subprocess.TimeoutExpired:
-                cprint("ERROR: Fetching video metadata timed out after 60 seconds.", RED)
-                return 1
-            except OSError as e:
-                cprint(f"ERROR: Could not run yt-dlp: {e}", RED)
-                return 1
-            combined_out = fetch.stdout + "\n" + fetch.stderr
-
-            if (fetch.returncode != 0 or not temp_json_file.exists()) and not cookie_args and is_bot_or_rate_limit(combined_out):
-                chosen_browser = prompt_cookie_retry()
-                if chosen_browser:
-                    prompted_browser = chosen_browser
-                    cookie_args = ["--cookies-from-browser", chosen_browser]
-                    cprint(f"\nRetrying with {chosen_browser} cookies...", YELLOW)
-
-                    fetch_cmd = (
-                        [
-                            yt_dlp_bin,
-                            "--no-playlist",
-                            "--write-info-json",
-                            "--skip-download",
-                            "--socket-timeout",
-                            "30",
-                            "-o",
-                            str(temp_base),
-                        ]
-                        + js_runtime_args
-                        + cookie_args
-                        + [url]
-                    )
-                    try:
-                        fetch = subprocess.run(
-                            fetch_cmd,
-                            capture_output=True,
-                            text=True,
-                            encoding="utf-8",
-                            errors="replace",
-                            timeout=60,
-                        )
-                    except subprocess.TimeoutExpired:
-                        cprint("ERROR: Fetching video metadata timed out after 60 seconds.", RED)
-                        return 1
-                    except OSError as e:
-                        cprint(f"ERROR: Could not run yt-dlp: {e}", RED)
-                        return 1
-                    combined_out = fetch.stdout + "\n" + fetch.stderr
-
-            if fetch.returncode != 0 or not temp_json_file.exists():
-                cprint("ERROR: Could not fetch video info:", RED)
-                for line in combined_out.splitlines():
-                    if "ERROR:" in line or "WARNING:" in line:
-                        cprint(f"  {line}", RED)
-                return 1
-
-            try:
-                info = json.loads(temp_json_file.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError, UnicodeDecodeError) as e:
-                cprint(f"ERROR: Could not parse video metadata: {e}", RED)
-                return 1
-
-            if not isinstance(info, dict):
-                cprint("ERROR: Unexpected video metadata format.", RED)
-                return 1
-
-            raw_formats = info.get("formats")
-            formats = [f for f in raw_formats if isinstance(f, dict)] if isinstance(raw_formats, list) else []
-
-            best_audio_bytes = 0
-            for f in formats:
-                if f.get("vcodec") == "none" and f.get("acodec") != "none":
-                    raw_size = f.get("filesize") or f.get("filesize_approx") or 0
-                    try:
-                        size = int(raw_size)
-                    except (TypeError, ValueError):
-                        size = 0
-                    if size > best_audio_bytes:
-                        best_audio_bytes = size
-
-            valid_heights: set[int] = set()
-            for f in formats:
-                if f.get("vcodec") != "none" and f.get("height") is not None:
-                    try:
-                        h_val = int(f["height"])
-                    except (TypeError, ValueError):
-                        continue
-                    if h_val >= 144:
-                        valid_heights.add(h_val)
-            heights = sorted(valid_heights, reverse=True)
-
-            label_map: dict[str, str] = {}
+            temp_json_file = inspection.path
+            metadata = inspection.metadata
             cprint("\nAvailable resolutions:", CYAN)
-
-            if heights:
-                for h in heights:
-                    max_video_bytes = 0
-                    has_separate_stream = False
-                    yt_label = None
-
-                    for f in formats:
-                        if f.get("vcodec") != "none" and f.get("height") == h:
-                            raw_v_size = f.get("filesize") or f.get("filesize_approx") or 0
-                            try:
-                                v_size = int(raw_v_size)
-                            except (TypeError, ValueError):
-                                v_size = 0
-                            if v_size > max_video_bytes:
-                                max_video_bytes = v_size
-                                has_separate_stream = f.get("acodec") == "none"
-                            if not yt_label and f.get("format_note"):
-                                m = re.search(r"(\d+p)", str(f["format_note"]))
-                                if m:
-                                    yt_label = m.group(1)
-
-                    if yt_label:
-                        label_map[yt_label.rstrip("p")] = str(h)
-
-                    display_res = f"{h}p [{yt_label}]" if (yt_label and yt_label != f"{h}p") else f"{h}p"
-
-                    if max_video_bytes > 0:
-                        total_bytes = max_video_bytes + best_audio_bytes if has_separate_stream else max_video_bytes
-                        size_mb = total_bytes / (1024 * 1024)
-                        size_label = f"~{total_bytes / (1024**3):.2f} GB" if size_mb >= 1024 else f"~{size_mb:.0f} MB"
-                        print(f"  {display_res:<15} ({size_label})")
-                    else:
-                        print(f"  {display_res}")
-            else:
+            for item in metadata.resolutions:
+                label = f"{item.height}p"
+                if item.label and item.label != label:
+                    label += f" [{item.label}]"
+                if item.estimated_bytes:
+                    mb = item.estimated_bytes / 1024**2
+                    size = f"~{mb / 1024:.2f} GB" if mb >= 1024 else f"~{mb:.0f} MB"
+                    print(f"  {label:<15} ({size})")
+                else:
+                    print(f"  {label}")
+            if not metadata.resolutions:
                 print("  (Could not detect specific heights)")
             print("  best = Highest available (default)\n")
-
-            quality = input("Choose quality (e.g., 1080 / 720 / best): ").strip().lower().rstrip("p")
-            if not quality:
-                quality = "best"
-            if quality not in [str(h) for h in heights] and quality in label_map:
-                quality = label_map[quality]
-
             try:
-                quality = parse_quality(quality)
+                choice = input("Choose quality (e.g., 1080 / 720 / best): ")
+                quality = metadata.resolve_height(parse_quality(choice))
             except ValueError as e:
                 cprint(f"ERROR: {e}", RED)
                 return 1
@@ -463,47 +345,13 @@ def main() -> int:
             # ---------- Subtitles ----------
             subs = input("\nCheck and embed subtitles? (y/n, default: n): ").strip().lower()
             if subs in ("y", "yes"):
-                sub_menu = []
-
-                manual_subs = info.get("subtitles")
-                if isinstance(manual_subs, dict):
-                    for code, tracks in manual_subs.items():
-                        if code == "live_chat":
-                            continue
-                        lang_name = tracks[0].get("name", code) if (isinstance(tracks, list) and tracks and isinstance(tracks[0], dict)) else code
-                        sub_menu.append({
-                            "code": code,
-                            "is_auto": False,
-                            "desc": f"{lang_name} [tag: {code}]  -->  UPLOADER PROVIDED (Human/Studio uploaded)",
-                        })
-
-                auto_caps = info.get("automatic_captions")
-                if isinstance(auto_caps, dict):
-                    has_en_orig = "en-orig" in auto_caps
-                    for code, tracks in auto_caps.items():
-                        lang_name = tracks[0].get("name", code) if (isinstance(tracks, list) and tracks and isinstance(tracks[0], dict)) else code
-                        if code.endswith("-orig"):
-                            sub_menu.append({
-                                "code": code,
-                                "is_auto": True,
-                                "desc": f"{lang_name} [tag: {code}]  -->  YOUTUBE AUTO-GENERATED (Original spoken audio)",
-                            })
-                        elif code == "en" and not has_en_orig:
-                            already_manual = any(s["code"] == "en" and not s["is_auto"] for s in sub_menu)
-                            if not already_manual:
-                                sub_menu.append({
-                                    "code": code,
-                                    "is_auto": True,
-                                    "desc": f"{lang_name} [tag: {code}]  -->  YOUTUBE AUTO-TRANSLATED (Robot translation to English)",
-                                })
-
+                sub_menu = metadata.subtitles
                 if not sub_menu:
                     cprint("  -> No subtitles found on this video.", YELLOW)
                 else:
                     cprint("\nAvailable subtitle tracks:", CYAN)
                     for idx, item in enumerate(sub_menu, start=1):
-                        color = YELLOW if item["is_auto"] else GREEN
-                        cprint(f"  {idx}. {item['desc']}", color)
+                        cprint(f"  {idx}. {describe_track(item)}", YELLOW if item.is_auto else GREEN)
                     cprint("  0. None / Skip embedding subtitles (default)\n", GRAY)
 
                     while True:
@@ -516,8 +364,7 @@ def main() -> int:
                         if not all(part.isdecimal() and 1 <= int(part) <= len(sub_menu) for part in parts):
                             cprint(f"  ERROR: Invalid selection. Enter numbers between 1 and {len(sub_menu)}, or 0 to skip.", RED)
                             continue
-                        choices = [sub_menu[int(part) - 1] for part in parts]
-                        subtitles = tuple(SubtitleTrack(item["code"], item["is_auto"]) for item in choices)
+                        subtitles = tuple(sub_menu[int(part) - 1] for part in parts)
                         chosen_langs = dict.fromkeys(track.code for track in subtitles)
                         cprint(f"  -> Embedding: {', '.join(chosen_langs)}", GRAY)
                         break
@@ -582,13 +429,6 @@ def main() -> int:
                 except OSError as e:
                     cprint(f"ERROR: Could not run yt-dlp: {e}", RED)
                     return 1
-
-    finally:
-        if temp_dir is not None:
-            try:
-                temp_dir.cleanup()
-            except Exception:
-                pass
 
     # ---------- Final Status ----------
     print()

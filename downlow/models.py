@@ -60,3 +60,23 @@ class DownloadRequest:
     @property
     def single(self) -> bool:
         return not self.playlist and len(self.targets) == 1
+
+
+@dataclass(frozen=True, slots=True)
+class Resolution:
+    height: int
+    label: str | None
+    estimated_bytes: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class VideoMetadata:
+    resolutions: tuple[Resolution, ...]
+    subtitles: tuple[SubtitleTrack, ...]
+
+    def resolve_height(self, height: int | None) -> int | None:
+        """Prefer an exact stream height over a YouTube display label."""
+        if height is None or any(item.height == height for item in self.resolutions):
+            return height
+        labels = {item.label: item.height for item in self.resolutions}
+        return labels.get(f"{height}p", height)
