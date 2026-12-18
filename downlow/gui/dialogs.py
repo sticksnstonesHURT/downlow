@@ -1,10 +1,11 @@
 """Short-lived prompts and reports for the Downloads page."""
 import sys
+from collections.abc import Callable
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
-    QCheckBox, QDialog, QDialogButtonBox, QLabel, QListWidget, QListWidgetItem,
+    QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QLabel, QListWidget, QListWidgetItem,
     QPlainTextEdit, QVBoxLayout, QWidget,
 )
 
@@ -14,6 +15,20 @@ from downlow.config import VALID_BROWSERS
 
 from .controller import Job
 from .style import ComboBox
+
+
+def choose_path(parent: QWidget, title: str, selected: Callable[[str], None], *, file: bool = False) -> None:
+    """Open the native picker without resolving the current path on the UI thread."""
+    dialog = QFileDialog(parent, title)
+    dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+    if file:
+        dialog.setFileMode(QFileDialog.FileMode.ExistingFile)
+        dialog.setNameFilter("Text files (*.txt);;All files (*)")
+    else:
+        dialog.setFileMode(QFileDialog.FileMode.Directory)
+        dialog.setOption(QFileDialog.Option.ShowDirsOnly)
+    dialog.fileSelected.connect(selected)
+    dialog.open()
 
 
 class DetailsDialog(QDialog):

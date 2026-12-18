@@ -2,7 +2,7 @@
 import os
 from functools import lru_cache
 
-from PySide6.QtCore import QPoint, Qt, QVariantAnimation
+from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QColor, QFontDatabase, QIcon, QPainter, QPalette, QPen, QPixmap, QPolygon
 from PySide6.QtWidgets import QApplication, QComboBox, QLabel, QLineEdit, QPushButton, QSizePolicy, QWidget
 
@@ -46,55 +46,7 @@ def icon(name: str, color: str = MUTED) -> QIcon:
     return QIcon(image)
 
 
-class _Highlight:
-    """Fade the control's surface while retaining the native focus indicator."""
-
-    def __init__(self, *args):
-        super().__init__(*args)
-        self._highlighted = False
-        self._hover = QVariantAnimation(self)
-        self._hover.setDuration(135)
-        self._hover.setStartValue(0)
-        self._hover.setEndValue(13)
-        self._hover.valueChanged.connect(self.update)
-
-    def _highlight(self, active: bool) -> None:
-        if active == self._highlighted:
-            return
-        self._highlighted = active
-        direction = QVariantAnimation.Direction
-        self._hover.setDirection(direction.Forward if active else direction.Backward)
-        self._hover.start()
-
-    def enterEvent(self, event) -> None:
-        super().enterEvent(event)
-        self._highlight(True)
-
-    def leaveEvent(self, event) -> None:
-        super().leaveEvent(event)
-        if not self.hasFocus():
-            self._highlight(False)
-
-    def focusInEvent(self, event) -> None:
-        super().focusInEvent(event)
-        self._highlight(True)
-
-    def focusOutEvent(self, event) -> None:
-        super().focusOutEvent(event)
-        if not self.underMouse():
-            self._highlight(False)
-
-    def paintEvent(self, event) -> None:
-        super().paintEvent(event)
-        if self.isEnabled() and self._hover.currentValue():
-            with QPainter(self) as painter:
-                painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-                painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(QColor(255, 255, 255, self._hover.currentValue()))
-                painter.drawRoundedRect(self.rect(), 7, 7)
-
-
-class Button(_Highlight, QPushButton):
+class Button(QPushButton):
     def __init__(self, text: str, symbol: str = "", *, role: str = "", color: str = MUTED):
         super().__init__(text)
         if role:
@@ -104,8 +56,7 @@ class Button(_Highlight, QPushButton):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
 
-class LineEdit(_Highlight, QLineEdit):
-    pass
+LineEdit = QLineEdit
 
 
 def label(text: str, role: str) -> QLabel:
@@ -132,7 +83,7 @@ class ElidedLabel(QLabel):
             painter.drawText(area, self.alignment(), text)
 
 
-class ComboBox(_Highlight, QComboBox):
+class ComboBox(QComboBox):
     """Leave the native popup and keyboard handling intact."""
 
     def paintEvent(self, event) -> None:
@@ -144,15 +95,22 @@ class ComboBox(_Highlight, QComboBox):
             painter.drawPolyline(QPolygon([QPoint(-4, -2), QPoint(0, 2), QPoint(4, -2)]))
 
 
-def apply_theme(window: QWidget, *, auto_scale: bool) -> int:
-    """Apply the desktop palette and return the logical body font size."""
-    # Some WSLg displays report a 1x DPR even on a 4K desktop. Adjust only
-    # typography and control padding in auto mode, leaving Qt's geometry alone.
+def apply_theme(window: QWidget, *, ui_scale: str) -> float:
+    """Scale logical sizes only by the portion Qt hasn't already applied."""
     screen = window.screen()
-    base = 15
-    if auto_scale and "QT_SCALE_FACTOR" not in os.environ and screen and screen.devicePixelRatio() <= 1.05:
+    dpr = screen.devicePixelRatio() if screen else 1.0
+    configured = 1.0 if ui_scale == "auto" else int(ui_scale) / 100
+    try:
+        requested = float(os.environ.get("QT_SCALE_FACTOR", configured))
+    except ValueError:
+        requested = configured
+    scale = min(2.0, max(1.0, requested / max(1.0, dpr)))
+    if ui_scale == "auto" and screen and dpr <= 1.05 and "QT_SCALE_FACTOR" not in os.environ:
         width = screen.geometry().width()
-        base = 18 if width >= 3200 else 16 if width >= 2400 else 15
+        scale = 1.2 if width >= 3200 else 16 / 15 if width >= 2400 else 1.0
+    font = QApplication.font()
+    font.setPixelSize(round(15 * scale))
+    QApplication.setFont(font)
     palette = window.palette()
     role = QPalette.ColorRole
     for key, color in {
@@ -166,29 +124,30 @@ def apply_theme(window: QWidget, *, auto_scale: bool) -> int:
         palette.setColor(QPalette.ColorGroup.Disabled, key, QColor("#77828F"))
     QApplication.setPalette(palette)
     fixed = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
-    window.setStyleSheet(_STYLE % {
-        "base": base, "small": base - 2, "caption": base - 3, "heading": base + 3,
-        "title": base + 11, "height": 38 + 2 * (base - 15), "padding": base - 4,
-        "mono": fixed.family(),
-    })
-    return base
+    sizes = {
+        "small": 13, "caption": 12, "heading": 18, "title": 26, "brand": 21,
+        "height": 38, "compact": 28, "padding": 11, "indicator": 16,
+    }
+    pixels = {name: round(value * scale) for name, value in sizes.items()}
+    window.setStyleSheet(_STYLE % {**pixels, "mono": fixed.family()})
+    return scale
 
 
 _STYLE = """
-QWidget { font-size: %(base)dpx; color: #E6EDF3; }
+QWidget { color: #E6EDF3; }
 QWidget:disabled { color: #77828F; }
-QMainWindow, QDialog, QWidget#canvas { background: #0D1117; }
+QMainWindow, QDialog { background: #0D1117; }
 QFrame#rail { background: #11161D; border-right: 1px solid #262D36; }
 QFrame#panel, QFrame#group {
     background: #161B22; border: 1px solid #30363D; border-radius: 12px;
 }
 QFrame#empty { background: #10151C; border: 1px dashed #30363D; border-radius: 12px; }
 QLabel { background: transparent; }
-QLabel#brand { font-size: 21px; font-weight: 700; color: #F0F6FC; }
+QLabel#brand { font-size: %(brand)dpx; font-weight: 700; color: #F0F6FC; }
 QLabel#logo { background: #2EA043; border-radius: 9px; }
 QLabel#title { font-size: %(title)dpx; color: #F0F6FC; font-weight: 650; }
 QLabel#heading { font-size: %(heading)dpx; font-weight: 600; }
-QLabel#section { font-size: %(base)dpx; font-weight: 600; }
+QLabel#section { font-weight: 600; }
 QLabel#media { background: rgba(128, 150, 171, 25); border-radius: 9px; }
 QLabel#emptyIcon { background: #172D21; border-radius: 15px; }
 QLabel#hint, QLabel#field { color: #9DA7B3; font-size: %(small)dpx; }
@@ -213,12 +172,12 @@ QLineEdit, QComboBox, QPushButton, QListWidget, QPlainTextEdit {
     padding: 0 %(padding)dpx; min-height: %(height)dpx;
 }
 QLineEdit#source { background: #0D1117; }
-QLineEdit#folder { background: transparent; color: #B9C3CE; font-size: %(small)dpx; border: none; padding: 0; min-height: 28px; }
+QLineEdit#folder { background: transparent; color: #B9C3CE; font-size: %(small)dpx; border: none; padding: 0; min-height: %(compact)dpx; }
 QPlainTextEdit { padding: 10px; }
 QPushButton { font-weight: 500; }
 QPushButton#nav {
     background: transparent; color: #AAB4BF; border-color: transparent;
-    text-align: left; padding: 0 10px; min-height: 40px;
+    text-align: left; padding: 0 %(padding)dpx; min-height: %(height)dpx;
 }
 QPushButton#nav:checked { background: #163223; color: #65D979; font-weight: 600; }
 QPushButton#nav[compact="true"] { text-align: center; padding: 0; }
@@ -236,7 +195,7 @@ QPushButton#primary { background: #2EA043; color: #FFFFFF; font-weight: 600; bor
 QPushButton#primary:pressed { background: #238636; }
 QPushButton#subtitle { text-align: left; }
 QPushButton#quiet, QPushButton#action, QPushButton#cancel {
-    min-height: 28px; padding: 0 9px; color: #CED6DF; font-size: %(small)dpx;
+    min-height: %(compact)dpx; padding: 0 %(padding)dpx; color: #CED6DF; font-size: %(small)dpx;
 }
 QPushButton#quiet { border-color: transparent; background: transparent; color: #AAB4BF; }
 QPushButton#action, QPushButton#cancel { background: #21262D; }
@@ -250,7 +209,7 @@ QPushButton:disabled, QPushButton#subtitle:disabled, QComboBox:disabled {
 }
 QPushButton#quiet:disabled { color: #64707D; }
 QCheckBox { spacing: 8px; }
-QCheckBox::indicator, QListWidget::indicator { width: 16px; height: 16px; }
+QCheckBox::indicator, QListWidget::indicator { width: %(indicator)dpx; height: %(indicator)dpx; }
 QCheckBox::indicator:unchecked, QListWidget::indicator:unchecked {
     background: #0D1117; border: 1px solid #667381; border-radius: 4px;
 }

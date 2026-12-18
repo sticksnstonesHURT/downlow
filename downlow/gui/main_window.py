@@ -4,8 +4,8 @@ from pathlib import Path
 from PySide6.QtCore import QSignalBlocker, QSize, Qt, QUrl, Slot
 from PySide6.QtGui import QCloseEvent, QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (
-    QCheckBox, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
-    QLineEdit, QMainWindow, QSizePolicy, QVBoxLayout, QWidget,
+    QCheckBox, QDialog, QFrame, QGridLayout, QHBoxLayout,
+    QLineEdit, QMainWindow, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from downlow import DownloadMode, DownloadRequest, SponsorBlock, SubtitleTrack
@@ -13,9 +13,9 @@ from downlow.commands import ENGLISH_SUBTITLES
 
 from .activity import Activity
 from .controller import Job, JobState, QueueController
-from .dialogs import CookieDialog, DetailsDialog, SubtitleDialog
+from .dialogs import CookieDialog, DetailsDialog, SubtitleDialog, choose_path
 from .job_card import MODES
-from .navigation import Rail, Workspace
+from .navigation import Rail
 from .settings_page import QUALITIES, SPONSORS, SettingsPage
 from .source import SourceInput
 from .style import ACCENT, AMBER, Button, ComboBox, ElidedLabel, apply_theme, icon, label
@@ -33,11 +33,14 @@ class MainWindow(QMainWindow):
         self._closing = False
         self.setWindowTitle("Downlow")
         self.setWindowIcon(icon("download", ACCENT))
-        base = apply_theme(self, auto_scale=self.controller.settings.ui_scale == "auto")
-        self.setMinimumSize(680 + 40 * (base - 15), 458 + 14 * (base - 15))
+        self._layout_key = None
+        self._scale = apply_theme(self, ui_scale=self.controller.settings.ui_scale)
+        self.setMinimumSize(QSize(680, 458) * self._scale)
         # Qt reports logical pixels, including on monitors with fractional scaling.
         screen = QGuiApplication.primaryScreen()
         initial = QSize(1040, 700)
+        if self.controller.settings.ui_scale != "auto":
+            initial = initial * self._scale
         if screen:
             initial = initial.boundedTo(screen.availableGeometry().size() * 0.85)
         self.resize(initial.expandedTo(self.minimumSize()))
@@ -47,14 +50,14 @@ class MainWindow(QMainWindow):
         shell = QHBoxLayout(root)
         shell.setContentsMargins(0, 0, 0, 0)
         shell.setSpacing(0)
-        self.rail = Rail()
+        self.rail = Rail(self._scale)
         self.downloads_button = self.rail.downloads
         self.settings_button = self.rail.settings
         shell.addWidget(self.rail)
         self.content = QHBoxLayout()
         shell.addLayout(self.content, 1)
-        self.pages = Workspace()
-        self.pages.setMaximumWidth(1120)
+        self.pages = QStackedWidget()
+        self.pages.setMaximumWidth(round(1120 * self._scale))
         self.content.addStretch()
         self.content.addWidget(self.pages, 1)
         self.content.addStretch()
@@ -66,14 +69,14 @@ class MainWindow(QMainWindow):
         self.workspace.addWidget(self.panel)
         self.activity = Activity()
         self.workspace.addWidget(self.activity, 1)
-        self.settings_page = SettingsPage(self.controller)
+        self.settings_page = SettingsPage(self.controller, self._scale)
         self.pages.addWidget(self.downloads_page)
         self.pages.addWidget(self.settings_page)
         self.downloads_button.clicked.connect(self._downloads)
         self.settings_button.clicked.connect(self._settings)
         self.controller.download_defaults_changed.connect(self._apply_defaults)
         self._fit_workspace()
-        self._status_bar()
+        self.controller.tools_ready.connect(self._tools_ready)
 
         self.activity.cancel_requested.connect(self.controller.cancel)
         self.activity.retry_requested.connect(self.controller.retry)
@@ -88,26 +91,30 @@ class MainWindow(QMainWindow):
         self.controller.idle.connect(self._idle)
         for job in self.controller.jobs.values():
             self._job_changed(job)
-        self._apply_defaults()
-        if self.controller.startup_warnings:
-            self._notice(self.controller.startup_warnings[0])
-        elif not self.controller.tools.yt_dlp:
-            self._notice("yt-dlp is missing. Add it to bin or PATH and restart Downlow.")
-        self.source.setFocus()
+        if self.controller.engine is None:
+            self.panel.setEnabled(False)
+            self.statusBar().showMessage("Locating download tools…")
+        else:
+            self._tools_ready()
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
-        self._fit_workspace()
+        if hasattr(self, "panel"):
+            self._fit_workspace()
 
     def _fit_workspace(self) -> None:
-        narrow = self.width() < 960
-        short = self.height() < 570
+        narrow = self.width() < 960 * self._scale
+        short = self.height() < 570 * self._scale
+        compact = self.width() < 830 * self._scale
+        if self._layout_key == (narrow, short, compact):
+            return
+        self._layout_key = (narrow, short, compact)
         self.rail.set_compact(narrow)
-        self.source.setPlaceholderText("Paste a URL" if self.width() < 830 else "Paste a URL or drop a links file")
+        self.source.setPlaceholderText("Paste a URL" if compact else "Paste a URL or drop a links file")
         x, y = (15 if narrow else 28), (10 if short else 22)
         self.content.setContentsMargins(x, y, x, y)
         self.workspace.setSpacing(10 if short else 18)
-        pad = 12 if short or narrow else 18
+        pad = round((12 if short or narrow else 18) * self._scale)
         self.panel.layout().setContentsMargins(pad, pad, pad, pad)
         self.panel.layout().setSpacing(9 if short else 15)
 
@@ -139,7 +146,7 @@ class MainWindow(QMainWindow):
         self.add_button = Button("Add to queue", "plus", role="primary", color="#FFFFFF")
         top.addWidget(self.source, 1)
         for button in (self.paste_button, self.inspect_button, self.add_button):
-            button.setIconSize(QSize(17, 17))
+            button.setIconSize(QSize(17, 17) * self._scale)
             top.addWidget(button)
         layout.addLayout(top)
 
@@ -203,10 +210,19 @@ class MainWindow(QMainWindow):
         self.browse_button.clicked.connect(self._browse)
         return panel
 
-    def _status_bar(self) -> None:
+    @Slot()
+    def _tools_ready(self) -> None:
+        self.panel.setEnabled(True)
+        self._apply_defaults()
+        if self.controller.startup_warnings:
+            self._notice(self.controller.startup_warnings[0])
+        elif not self.controller.tools.yt_dlp:
+            self._notice("yt-dlp is missing. Add it to bin or PATH and restart Downlow.")
+        if self.pages.currentWidget() is self.downloads_page:
+            self.source.setFocus()
         bar = self.statusBar()
         bar.setSizeGripEnabled(False)
-        bar.setMinimumHeight(38)
+        bar.setMinimumHeight(round(38 * self._scale))
         bar.setContentsMargins(14, 0, 16, 0)
         bar.showMessage("Ready")
         tools = self.controller.tools
@@ -247,12 +263,12 @@ class MainWindow(QMainWindow):
 
     @Slot()
     def _downloads(self) -> None:
-        self.pages.navigate(self.downloads_page)
+        self.pages.setCurrentWidget(self.downloads_page)
         self.source.setFocus()
 
     @Slot()
     def _settings(self) -> None:
-        self.pages.navigate(self.settings_page)
+        self.pages.setCurrentWidget(self.settings_page)
 
     @Slot()
     def _apply_defaults(self) -> None:
@@ -286,11 +302,12 @@ class MainWindow(QMainWindow):
 
     @Slot()
     def _browse(self) -> None:
-        folder = QFileDialog.getExistingDirectory(self, "Choose output folder", self.folder.text())
-        if folder:
+        def selected(folder: str) -> None:
             self.controller.set_output_dir(self.mode.currentData(), Path(folder))
             self._show_folder()
             self._notice("")
+
+        choose_path(self, "Choose output folder", selected)
 
     @Slot()
     def _open_folder(self) -> None:
@@ -388,7 +405,9 @@ class MainWindow(QMainWindow):
     def _pick_subtitles(self) -> None:
         tracks = self._snapshot.metadata.subtitles if self._snapshot else None
         dialog = SubtitleDialog(tracks, self._subtitles, self)
-        if dialog.exec() == QDialog.DialogCode.Accepted:
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+
+        def selected() -> None:
             self._subtitles = dialog.selection()
             text = "Off"
             if self._subtitles:
@@ -399,7 +418,9 @@ class MainWindow(QMainWindow):
                 else:
                     text = f"{len(self._subtitles)} tracks"
             self.subtitle_button.setText(text)
-        dialog.deleteLater()
+
+        dialog.accepted.connect(selected)
+        dialog.open()
 
     @Slot()
     def _enqueue(self) -> None:
@@ -455,7 +476,11 @@ class MainWindow(QMainWindow):
             if job.job_id == self._inspecting:
                 self._inspection_changed(job)
             return
+        card = self.activity.cards.get(job.job_id)
+        same_stage = card is not None and card.state == job.state
         self.activity.refresh(job)
+        if same_stage and not job.error:
+            return
         if job.error:
             self._notice(job.error.message)
         elif job.state is JobState.QUEUED:

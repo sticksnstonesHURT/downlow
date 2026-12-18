@@ -1,16 +1,17 @@
 """GUI-thread queue state. At most one engine operation runs at a time."""
+import os
 from collections import deque
 from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
 from uuid import uuid4
 
-from PySide6.QtCore import QObject, Qt, Signal, Slot
+from PySide6.QtCore import QObject, Qt, QThreadPool, Signal, Slot
 
 from downlow import (
     CompletedEvent, DownloadEngine, DownloadError, DownloadEvent, DownloadMode,
     DownloadRequest, DownloadResult, DownloadStatus, ErrorEvent, ProgressEvent, Settings,
-    Stage, StageEvent, StartedEvent, WarningEvent, discover_tools, load_settings,
+    Stage, StageEvent, StartedEvent, ToolSet, WarningEvent, discover_tools, load_settings,
     save_cookie_browser, save_settings,
 )
 
@@ -59,6 +60,14 @@ class Job:
         return self.result is None and self.state is not JobState.CANCELLING
 
 
+def read_profile(config_file: Path | None = None) -> tuple[Settings, Settings, list[str]]:
+    """Read the startup config before Qt starts, keeping environment overrides separate."""
+    warnings = []
+    preferences = load_settings(config_file, environ={}, warn=warnings.append)
+    effective = load_settings(config_file) if any(key.startswith("YT_") for key in os.environ) else preferences
+    return preferences, effective, warnings
+
+
 class QueueController(QObject):
     job_changed = Signal(Job)
     jobs_removed = Signal(object)
@@ -66,22 +75,47 @@ class QueueController(QObject):
     cookie_requested = Signal(CookiePrompt)
     browser_remembered = Signal(str)
     download_defaults_changed = Signal()
+    preferences_saved = Signal(str)
+    tools_ready = Signal()
+    _discovered = Signal(object)
+    _written = Signal(object, object, str)
     notice = Signal(str)
     idle = Signal()
 
     def __init__(
         self, engine: DownloadEngine | None = None, *, config_file: Path | None = None,
-        parent: QObject | None = None,
+        parent: QObject | None = None, profile: tuple[Settings, Settings, list[str]] | None = None,
     ):
         super().__init__(parent)
-        self.engine = engine if engine is not None else DownloadEngine(discover_tools())
-        self.tools = self.engine.tools
+        self.engine = engine
+        self.tools = engine.tools if engine is not None else ToolSet(None)
         self.config_file = config_file
-        self.startup_warnings: list[str] = []
-        self.settings = load_settings(config_file, warn=self.startup_warnings.append)
+        self._preferences, self.settings, self.startup_warnings = profile or read_profile(config_file)
         self.jobs: dict[str, Job] = {}
         self._pending: deque[str] = deque()
         self._worker: JobWorker | None = None
+        self._writes = QThreadPool(self)
+        self._writes.setMaxThreadCount(1)
+        self._written.connect(self._apply_write, Qt.ConnectionType.QueuedConnection)
+        if engine is None:
+            self._discovered.connect(self._set_tools, Qt.ConnectionType.QueuedConnection)
+            QThreadPool.globalInstance().start(self._discover)
+
+    def _discover(self) -> None:
+        try:
+            tools = discover_tools()
+        except (OSError, RuntimeError, ValueError) as exc:
+            self.notice.emit(f"Could not locate download tools: {exc}")
+            tools = ToolSet(None)
+        self._discovered.emit(tools)
+
+    @Slot(object)
+    def _set_tools(self, tools: ToolSet) -> None:
+        self.tools = tools
+        self.engine = DownloadEngine(tools)
+        self.tools_ready.emit()
+        if self._pending and not self.busy:
+            self._start_next()
 
     @property
     def busy(self) -> bool:
@@ -99,18 +133,49 @@ class QueueController(QObject):
             self.settings = replace(self.settings, music_dir=path)
 
     def preferences(self) -> Settings:
-        # Keep temporary environment overrides out of the saved preferences.
-        return load_settings(self.config_file, environ={}, warn=self.notice.emit)
+        return self._preferences
 
     def save_preferences(self, settings: Settings) -> None:
-        previous = self.preferences()
-        save_settings(settings, self.config_file)
-        # A display preference shouldn't reset session paths or cancel an inspection.
-        if settings == replace(previous, ui_scale=settings.ui_scale):
-            self.settings = replace(self.settings, ui_scale=settings.ui_scale)
+        self._writes.start(lambda: self._write(settings))
+
+    def _write(self, change: Settings | str) -> None:
+        """Serialize settings and remembered-browser writes away from the event loop."""
+        try:
+            if isinstance(change, str):
+                save_cookie_browser(change, self.config_file)
+            else:
+                change = replace(
+                    change, video_dir=change.video_dir.expanduser(), music_dir=change.music_dir.expanduser(),
+                )
+                save_settings(change, self.config_file)
+            effective = load_settings(self.config_file, warn=self.notice.emit)
+        except (OSError, RuntimeError, ValueError) as exc:
+            self._written.emit(change, None, str(exc))
             return
-        self.settings = load_settings(self.config_file, warn=self.notice.emit)
-        self.download_defaults_changed.emit()
+        self._written.emit(change, effective, "")
+
+    @Slot(object, object, str)
+    def _apply_write(self, change: Settings | str, effective: Settings | None, error: str) -> None:
+        if isinstance(change, str):
+            if effective is None:
+                self.notice.emit(f"Could not save browser preference: {error}")
+                return
+            cookies = replace(self._preferences.cookies, browser=change)
+            self._preferences = replace(self._preferences, cookies=cookies)
+            self.settings = replace(self.settings, cookies=effective.cookies)
+            self.browser_remembered.emit(change)
+            return
+        if effective is None:
+            self.preferences_saved.emit(error)
+            return
+        previous, self._preferences = self._preferences, change
+        # A display preference shouldn't reset session paths or cancel an inspection.
+        if change == replace(previous, ui_scale=change.ui_scale):
+            self.settings = replace(self.settings, ui_scale=change.ui_scale)
+        else:
+            self.settings = effective
+            self.download_defaults_changed.emit()
+        self.preferences_saved.emit("")
 
     def inspect(self, url: str) -> str:
         return self.enqueue(InspectionRequest(url, self.settings.cookies))
@@ -120,7 +185,7 @@ class QueueController(QObject):
         self.jobs[job.job_id] = job
         self._pending.append(job.job_id)
         self.job_changed.emit(job)
-        if not self.busy:
+        if self.engine is not None and not self.busy:
             self._start_next()
         return job.job_id
 
@@ -181,6 +246,7 @@ class QueueController(QObject):
         self.cancel_all()
         if self._worker:
             self._worker.wait()
+        self._writes.waitForDone()
 
     @Slot(CookiePrompt)
     def _on_prompt(self, prompt: CookiePrompt) -> None:
@@ -208,7 +274,8 @@ class QueueController(QObject):
             if worker and job.state in (JobState.FAILED, JobState.PARTIAL):
                 job.diagnostics = worker.diagnostics
             if worker and worker.remember_browser and job.state is JobState.COMPLETED:
-                self._remember_browser(worker.remember_browser)
+                browser = worker.remember_browser
+                self._writes.start(lambda: self._write(browser))
         elif not job.cancellable:
             return
         elif isinstance(event, StartedEvent):
@@ -223,15 +290,6 @@ class QueueController(QObject):
         elif isinstance(event, ErrorEvent):
             job.error = event.error
         self.job_changed.emit(job)
-
-    def _remember_browser(self, browser: str) -> None:
-        try:
-            save_cookie_browser(browser, self.config_file)
-            saved = load_settings(self.config_file, warn=self.notice.emit)
-            self.settings = replace(self.settings, cookies=saved.cookies)
-            self.browser_remembered.emit(browser)
-        except OSError as exc:
-            self.notice.emit(f"Could not save browser preference: {exc}")
 
     @Slot()
     def _on_finished(self) -> None:

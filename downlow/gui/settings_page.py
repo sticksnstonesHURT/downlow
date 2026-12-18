@@ -3,7 +3,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QSignalBlocker, Qt, Slot
 from PySide6.QtWidgets import (
-    QFileDialog, QFrame, QGridLayout, QHBoxLayout, QScrollArea,
+    QFrame, QGridLayout, QHBoxLayout, QScrollArea,
     QSizePolicy, QVBoxLayout, QWidget,
 )
 
@@ -11,6 +11,7 @@ from downlow import CookieSettings, Settings, SponsorBlock
 from downlow.config import UI_SCALES, VALID_BROWSERS, valid_rate_limit
 
 from .controller import QueueController
+from .dialogs import choose_path
 from .job_card import MODES
 from .style import ACCENT, Button, ComboBox, ElidedLabel, LineEdit, icon, label
 
@@ -50,10 +51,10 @@ def _choice(name: str, options: dict, *, numeric: bool = False) -> ComboBox:
 
 
 class SettingsPage(QWidget):
-    def __init__(self, controller: QueueController):
+    def __init__(self, controller: QueueController, scale: float = 1.0):
         super().__init__()
+        self._scale = scale
         self.controller = controller
-        self._dirty = False
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(16)
@@ -80,7 +81,7 @@ class SettingsPage(QWidget):
         appearance, grid = _group("UI scale", "display", span=1)
         self.ui_scale = _choice("UI scale", {s: "Auto" if s == "auto" else f"{s}%" for s in UI_SCALES}, numeric=True)
         self.ui_scale.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        self.ui_scale.setFixedWidth(135)
+        self.ui_scale.setFixedWidth(round(135 * scale))
         grid.addWidget(label("Restart to apply scale changes.", "hint"), 1, 0)
         grid.addWidget(self.ui_scale, 0, 1, 2, 1)
         grid.setColumnStretch(0, 1)
@@ -126,6 +127,7 @@ class SettingsPage(QWidget):
 
         self.discard_button.clicked.connect(self.reload)
         self.save_button.clicked.connect(self.save)
+        controller.preferences_saved.connect(self._save_finished)
         controller.browser_remembered.connect(self._browser_remembered)
         for field in self.findChildren(ComboBox):
             field.currentTextChanged.connect(self._edited)
@@ -146,7 +148,8 @@ class SettingsPage(QWidget):
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
-        self._arrange(2 if self.width() < 710 else 3)
+        if hasattr(self, "_columns"):
+            self._arrange(2 if self.width() < 710 * self._scale else 3)
 
     def _path_field(self, grid: QGridLayout, row: int, name: str, *, file: bool = False) -> LineEdit:
         field = LineEdit()
@@ -155,12 +158,7 @@ class SettingsPage(QWidget):
         browse.setAccessibleName(f"Browse for {name.lower()}")
 
         def choose() -> None:
-            if file:
-                path, _ = QFileDialog.getOpenFileName(self, name, field.text(), "Text files (*.txt);;All files (*)")
-            else:
-                path = QFileDialog.getExistingDirectory(self, name, field.text())
-            if path:
-                field.setText(path)
+            choose_path(self, name, field.setText, file=file)
 
         browse.clicked.connect(choose)
         grid.addWidget(label(name, "field"), row, 0)
@@ -170,7 +168,6 @@ class SettingsPage(QWidget):
 
     @Slot()
     def _edited(self) -> None:
-        self._dirty = True
         self.discard_button.setEnabled(True)
         self.feedback.clear()
         self.feedback.setToolTip("")
@@ -182,11 +179,6 @@ class SettingsPage(QWidget):
             with QSignalBlocker(self.browser):
                 self.browser.setCurrentIndex(self.browser.findData(browser))
         self._saved_browser = browser
-
-    def showEvent(self, event) -> None:
-        super().showEvent(event)
-        if not self._dirty:
-            self.reload()
 
     @Slot()
     def reload(self) -> None:
@@ -206,7 +198,6 @@ class SettingsPage(QWidget):
                 box.addItem(f"{value}p" if box is self.quality else str(value), value)
             box.setCurrentIndex(box.findData(value))
         self.rate_limit.setCurrentText(settings.rate_limit or "Unlimited")
-        self._dirty = False
         self.discard_button.setEnabled(False)
         self.feedback.clear()
         self.feedback.setToolTip("")
@@ -224,7 +215,7 @@ class SettingsPage(QWidget):
                 self.rate_limit.setFocus()
                 raise ValueError("Enter a positive speed such as 500K or 1.5M, or choose Unlimited.")
             self.controller.save_preferences(Settings(
-                video_dir=Path(video).expanduser(), music_dir=Path(music).expanduser(),
+                video_dir=Path(video), music_dir=Path(music),
                 cookies=CookieSettings(self.browser.currentData(), self.cookies_file.text().strip()),
                 rate_limit=limit, container=self.container.currentData(),
                 default_mode=self.mode.currentData(), default_quality=self.quality.currentData(),
@@ -232,13 +223,20 @@ class SettingsPage(QWidget):
                 ui_scale=self.ui_scale.currentData(),
             ))
         except (ValueError, RuntimeError, OSError) as exc:
-            self.feedback.setStyleSheet("color: #FF858B")
-            self.feedback.setText(str(exc))
-            self.feedback.setToolTip(str(exc))
+            self._save_finished(str(exc))
             return
-        self._saved_browser = self.browser.currentData()
-        self._dirty = False
-        self.discard_button.setEnabled(False)
+        self.setEnabled(False)
+        self.feedback.setText("Saving…")
+
+    @Slot(str)
+    def _save_finished(self, error: str) -> None:
+        self.setEnabled(True)
+        if error:
+            self.feedback.setStyleSheet("color: #FF858B")
+            self.feedback.setText(error)
+            self.feedback.setToolTip(error)
+            return
+        self.reload()
         self.feedback.setStyleSheet("color: #56D364")
         self.feedback.setText("Settings saved")
         self.feedback.setToolTip("")

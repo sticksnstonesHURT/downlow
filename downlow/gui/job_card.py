@@ -1,12 +1,12 @@
 """One download, painted in logical pixels from a structured job snapshot."""
-from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QRectF, Qt, QVariantAnimation, Signal
-from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import QGraphicsOpacityEffect, QHBoxLayout, QVBoxLayout, QWidget
+from PySide6.QtCore import QRectF, Qt, Signal
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
+from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 
 from downlow import DownloadMode, DownloadRequest
 
 from .controller import Job, JobState
-from .style import ACCENT, AMBER, BORDER, DANGER, MUTED, SURFACE, Button, ElidedLabel, icon, label
+from .style import AMBER, BORDER, DANGER, MUTED, SURFACE, Button, ElidedLabel, icon, label
 
 MODES = {
     DownloadMode.VIDEO: "Video",
@@ -52,19 +52,7 @@ class JobCard(QWidget):
         self.job_id = job.job_id
         self.state = None
         self.fill = 0.0
-        self._target = 0.0
         self._border = BORDER
-        self._new = True
-        self.progress_animation = QVariantAnimation(self)
-        self.progress_animation.setDuration(175)
-        self.progress_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self.progress_animation.valueChanged.connect(self._set_fill)
-        self.shimmer = QVariantAnimation(self)
-        self.shimmer.setStartValue(0.0)
-        self.shimmer.setEndValue(1.0)
-        self.shimmer.setDuration(1400)
-        self.shimmer.setLoopCount(-1)
-        self.shimmer.valueChanged.connect(self.update)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(15, 12, 15, 12)
@@ -177,7 +165,9 @@ class JobCard(QWidget):
         eta = _eta(progress.eta_seconds) if progress.eta_seconds is not None else "—"
         self.eta.setText(f"ETA {eta}")
         self.stats.show()
-        self._animate_to(fraction)
+        if self.fill != fraction:
+            self.fill = fraction
+            self.update()
 
     def _set_stage(self, job: Job) -> None:
         self.state = job.state
@@ -193,54 +183,8 @@ class JobCard(QWidget):
         self.folder.setVisible(complete)
         self.open_file.setVisible(complete and job.result is not None and len(job.result.output_files) == 1)
         self.stats.hide()
-        self.progress_animation.stop()
-        self._target = self.fill = 1.0 if complete else 0.0
-        self.shimmer.stop()
-        if self.state is JobState.POSTPROCESSING and self.isVisible():
-            self.shimmer.start()
+        self.fill = 1.0 if complete else 0.0
         self.update()
-
-    def _animate_to(self, fraction: float) -> None:
-        if fraction == self._target:
-            return
-        self.progress_animation.stop()
-        self._target = fraction
-        if not self.isVisible():
-            self.fill = fraction
-            return
-        self.progress_animation.setStartValue(self.fill)
-        self.progress_animation.setEndValue(fraction)
-        self.progress_animation.start()
-
-    def _set_fill(self, value: float) -> None:
-        self.fill = value
-        self.update()
-
-    def showEvent(self, event) -> None:
-        super().showEvent(event)
-        if self._new:
-            self._new = False
-            self.percent.setMinimumWidth(self.percent.fontMetrics().horizontalAdvance("~100%"))
-            effect = QGraphicsOpacityEffect(self)
-            self.setGraphicsEffect(effect)
-            self.appearance = QPropertyAnimation(effect, b"opacity", self)
-            self.appearance.setDuration(190)
-            self.appearance.setEasingCurve(QEasingCurve.Type.OutCubic)
-            self.appearance.setStartValue(0.0)
-            self.appearance.setEndValue(1.0)
-            self.appearance.finished.connect(lambda: effect.setEnabled(False))
-            self.appearance.start()
-        if self.state is JobState.POSTPROCESSING:
-            self.shimmer.start()
-
-    def hideEvent(self, event) -> None:
-        self.shimmer.stop()
-        self.progress_animation.stop()
-        self.fill = self._target
-        if not self._new:
-            self.appearance.stop()
-            self.graphicsEffect().setEnabled(False)
-        super().hideEvent(event)
 
     def paintEvent(self, event) -> None:
         with QPainter(self) as painter:
@@ -255,17 +199,7 @@ class JobCard(QWidget):
                 edge = self.width() * self.fill
                 painter.fillRect(QRectF(0, 0, edge, self.height()), QColor(46, 160, 67, 46))
                 painter.fillRect(QRectF(edge - 1.5, 0, 1.5, self.height()), QColor(63, 185, 80, 180))
-            elif self.state is JobState.POSTPROCESSING:
-                width = self.width()
-                x = (self.shimmer.currentValue() * 1.6 - 0.3) * width
-                gradient = QLinearGradient(x - width * .3, 0, x + width * .3, 0)
-                gradient.setColorAt(0, QColor(46, 160, 67, 0))
-                gradient.setColorAt(.5, QColor(46, 160, 67, 50))
-                gradient.setColorAt(1, QColor(46, 160, 67, 0))
-                painter.fillRect(rect, gradient)
-                gradient.setColorAt(.5, QColor(ACCENT))
-                painter.fillRect(QRectF(0, self.height() - 4, width, 3), gradient)
-            elif self.state is JobState.COMPLETED:
+            elif self.state in (JobState.POSTPROCESSING, JobState.COMPLETED):
                 painter.fillRect(rect, QColor(46, 160, 67, 14))
             painter.restore()
             painter.setPen(QPen(QColor(self._border), 1.0))

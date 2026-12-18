@@ -4,7 +4,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from threading import Event, Lock
 
-from PySide6.QtCore import QObject, QThread, QTimer, Signal, Slot
+from PySide6.QtCore import QObject, QThread, QTimer, Qt, Signal, Slot
 
 from downlow import (
     Cancelled, CompletedEvent, CookieSettings, DiagnosticEvent, DownloadEngine, DownloadError,
@@ -57,6 +57,7 @@ class JobWorker(QThread):
     job_started = Signal(StartedEvent)
     stage_changed = Signal(StageEvent)
     progress = Signal(ProgressEvent)
+    _progress_pending = Signal()
     warning = Signal(WarningEvent)
     error = Signal(ErrorEvent)
     completed = Signal(CompletedEvent)
@@ -78,12 +79,12 @@ class JobWorker(QThread):
         self._completed = False
         self._progress_lock = Lock()
         self._pending_progress: ProgressEvent | None = None
-        # The QThread object and this timer live on the GUI thread. Sampling
-        # here avoids posting a Qt event for every line from the child process.
+        # Arm once per burst. An idle or post-processing job never polls Qt.
         self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
         self._timer.setInterval(100)
         self._timer.timeout.connect(self._flush_progress)
-        self.started.connect(self._timer.start)
+        self._progress_pending.connect(self._timer.start, Qt.ConnectionType.QueuedConnection)
         self.finished.connect(self._timer.stop)
 
     def cancel(self) -> None:
@@ -123,9 +124,12 @@ class JobWorker(QThread):
             return
         if isinstance(event, ProgressEvent):
             with self._progress_lock:
+                first = self._pending_progress is None
                 self._pending_progress = event
             if event.finished:
                 self._flush_progress()
+            elif first:
+                self._progress_pending.emit()
             return
         if isinstance(event, (StageEvent, WarningEvent, ErrorEvent, CompletedEvent)):
             self._flush_progress()

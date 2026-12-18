@@ -6,11 +6,12 @@ import sys
 from downlow import load_settings
 
 
-def _apply_ui_scale() -> None:
+def _apply_ui_scale(scale: str | None = None) -> None:
     """Qt reads its scale factor during application construction."""
     if "QT_SCALE_FACTOR" in os.environ:
         return
-    scale = load_settings().ui_scale
+    if scale is None:
+        scale = load_settings().ui_scale
     if scale != "auto":
         os.environ["QT_SCALE_FACTOR"] = str(int(scale) / 100)
 
@@ -26,18 +27,22 @@ def main() -> int:
         print("Install the GUI with python -m pip install -r requirements-gui.txt", file=sys.stderr)
         return 1
 
-    _apply_ui_scale()
-    QGuiApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
-
+    from downlow.gui.controller import QueueController, read_profile
     from downlow.gui.main_window import MainWindow
 
+    profile = read_profile()
+    _apply_ui_scale(profile[0].ui_scale)
+    QGuiApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication(sys.argv)
     app.setApplicationName("Downlow")
     app.setStyle("Fusion")
-    window = MainWindow()
-    app.aboutToQuit.connect(window.controller.shutdown)
+    window = MainWindow(QueueController(profile=profile))
     window.show()
-    return app.exec()
+    try:
+        return app.exec()
+    finally:
+        # The normal close path is asynchronous. Join only after the UI loop exits.
+        window.controller.shutdown()
 
 
 if __name__ == "__main__":
