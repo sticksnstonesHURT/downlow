@@ -1,5 +1,8 @@
 """Headless tests using Qt's actual event queue and deterministic engine calls."""
 import json
+import os
+import subprocess
+import sys
 import threading
 import time
 from contextlib import contextmanager
@@ -12,7 +15,10 @@ import pytest
 
 pytest.importorskip("PySide6", reason="optional desktop dependencies are not installed")
 
-from PySide6.QtCore import QCoreApplication, QEvent, QMimeData, QObject, QPointF, QRect, Qt, QTimer, QUrl, Slot
+from PySide6.QtCore import (
+    QAbstractAnimation, QCoreApplication, QEvent, QMimeData, QObject, QPointF,
+    QRect, Qt, QTimer, QUrl, Slot,
+)
 from PySide6.QtGui import QDesktopServices, QDragEnterEvent, QDropEvent, QGuiApplication
 from PySide6.QtWidgets import QApplication, QDialogButtonBox, QFileDialog, QFrame, QPushButton, QSizePolicy
 
@@ -22,8 +28,9 @@ from downlow import (
     ErrorCode, ErrorEvent, Inspection, InspectionError, ProgressEvent, SponsorBlock,
     Stage, StageEvent, StartedEvent, SubtitleTrack, ToolSet, VideoMetadata, WarningEvent, load_settings,
 )
-from downlow.gui.controller import JobState, QueueController
+from downlow.gui.controller import Job, JobState, QueueController
 from downlow.gui.dialogs import CookieDialog, DetailsDialog, SubtitleDialog
+from downlow.gui.job_card import JobCard
 from downlow.gui.main_window import MainWindow
 from downlow.gui.worker import JobWorker
 from downlow.metadata import MetadataError
@@ -448,6 +455,82 @@ def test_activity_updates_and_cancel_button(window, controller, engine):
     assert job.state is JobState.CANCELLED and not cancel.isVisible()
 
 
+def test_card_paints_progress_and_postprocessing_then_stops(window, app, tmp_path):
+    job = Job("animated", DownloadRequest((URL,), tmp_path, quality=720), title="Evening rain")
+    window.activity.refresh(job)
+    app.processEvents()
+    card = window.activity.cards[job.job_id]
+    assert isinstance(card, JobCard) and card.isVisible() and card.cancel.isVisible()
+    assert card.stage.text() == "Queued" and card.fill == 0
+    assert card.appearance.startValue() == 0 and card.appearance.endValue() == 1
+    card.appearance.setCurrentTime(card.appearance.duration())
+
+    job.state = JobState.DOWNLOADING
+    job.progress = ProgressEvent(job.job_id, 3 * 1024, 4 * 1024, 1024, 1, None, None)
+    window.activity.refresh(job)
+    animation = card.progress_animation
+    assert animation.state() == QAbstractAnimation.State.Running
+    animation.setCurrentTime(animation.duration() // 2)
+    assert 0 < card.fill < 0.75
+    animation.setCurrentTime(animation.duration())
+    assert card.fill == 0.75 and card.percent.text() == "75%"
+    assert card.size_text.text() == "3.0 KiB / 4.0 KiB"
+    assert card.title.text() == "Evening rain" and card.url.text() == URL and "720p" in card.mode.text()
+    for field in (card.percent, card.speed, card.eta, card.size_text, card.mode):
+        assert field.fontMetrics().horizontalAdvance("iii") == field.fontMetrics().horizontalAdvance("888")
+
+    # Sample inside the card padding, away from all text and controls.
+    image = card.grab().toImage()
+    x, y = round(image.width() * card.fill), round(5 * image.devicePixelRatio())
+    for row in (y, image.height() - y):
+        left = image.pixelColor(x // 2, row).green()
+        edge = max(image.pixelColor(i, row).green() for i in range(x - 4, x + 1))
+        right = image.pixelColor(image.width() - 25, row).green()
+        assert edge > left > right
+
+    job.state = JobState.POSTPROCESSING
+    window.activity.refresh(job)
+    assert card.shimmer.state() == QAbstractAnimation.State.Running and not card.stats.isVisible()
+    card.shimmer.setCurrentTime(card.shimmer.duration() // 2)
+    image = card.grab().toImage()
+    assert image.pixelColor(image.width() // 2, y).green() > image.pixelColor(25, y).green()
+    window.settings_button.click()
+    assert card.shimmer.state() == QAbstractAnimation.State.Stopped
+    window.downloads_button.click()
+    assert card.shimmer.state() == QAbstractAnimation.State.Running
+
+    job.state, job.result = JobState.COMPLETED, SUCCESS
+    window.activity.refresh(job)
+    assert card.fill == 1 and card.folder.isVisible() and not card.cancel.isVisible()
+    assert animation.state() == card.shimmer.state() == QAbstractAnimation.State.Stopped
+
+
+def test_unknown_estimated_and_final_progress_on_one_card(window, app, tmp_path):
+    job = Job("stream", DownloadRequest((URL,), tmp_path, playlist=True), JobState.DOWNLOADING)
+    job.progress = ProgressEvent(job.job_id, 29, None, None, None, 1, None)
+    window.activity.refresh(job)
+    app.processEvents()
+    card = window.activity.cards[job.job_id]
+    assert card.fill == 0 and card.percent.text() == card.speed.text() == "—"
+    assert card.index.text() == "1/?" and card.size_text.text() == "29.0 B"
+    job.progress = ProgressEvent(job.job_id, 29, 100, 2048, 3723, 1, 3, estimated=True)
+    window.activity.refresh(job)
+    assert card.percent.text() == "~29%" and card.eta.text() == "ETA 1:02:03"
+    assert card.index.text() == "1/3" and card.speed.text() == "2.0 KiB/s"
+    window.settings_button.click()
+    assert card.progress_animation.state() == QAbstractAnimation.State.Stopped
+    job.progress = ProgressEvent(job.job_id, 90, None, None, None, 3, 3, finished=True)
+    window.activity.refresh(job)
+    window.downloads_button.click()
+    assert card.fill == 1 and card.percent.text() == "100%"
+    assert card.index.text() == "3/3" and len(window.activity.cards) == 1
+    job.state = JobState.PARTIAL
+    job.result = DownloadResult(DownloadStatus.PARTIAL, 1)
+    window.activity.refresh(job)
+    assert card.retry.isVisible() and card.details.isVisible() and not card.cancel.isVisible()
+    assert not card.stats.isVisible() and card.fill == 0
+
+
 def test_close_cancels_active_and_pending_without_blocking(window, controller, engine):
     running = threading.Event()
     finish = threading.Event()
@@ -612,6 +695,80 @@ def test_settings_validation_and_failed_write_preserve_draft(window, controller,
     assert controller.settings == initial and controller.config_file.read_bytes() == original
 
 
+def test_scale_draft_and_save_during_inspection(window, controller, engine, tmp_path, monkeypatch):
+    entered, resume = threading.Event(), threading.Event()
+    session = tmp_path / "Session"
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *args: str(session))
+    window.browse_button.click()
+    factor = os.environ.get("QT_SCALE_FACTOR")
+
+    @contextmanager
+    def inspect(url, *, cancel, **kwargs):
+        entered.set()
+        assert resume.wait(5) and not cancel.is_set()
+        yield Inspection(url, CookieSettings(), replace(METADATA, title="Still inspecting"), tmp_path / "info")
+
+    engine.inspect.side_effect = inspect
+    window.source.setText(URL)
+    window.inspect_button.click()
+    try:
+        wait_for(entered.is_set)
+        page = window.settings_page
+        window.settings_button.click()
+        assert window.pages.fade.state() == QAbstractAnimation.State.Running
+        assert window.settings_button.isChecked() and window.pages.currentWidget() is page
+        assert [page.ui_scale.itemData(i) for i in range(page.ui_scale.count())] == [
+            "auto", "100", "125", "150", "175", "200",
+        ]
+        page.ui_scale.setCurrentText("175%")
+        window.downloads_button.click()
+        assert not window.add_button.isEnabled() and window.source.text() == URL
+        window.settings_button.click()
+        assert page.ui_scale.currentData() == "175" and controller.preferences().ui_scale == "auto"
+        page.save_button.click()
+        assert controller.preferences().ui_scale == controller.settings.ui_scale == "175"
+        assert os.environ.get("QT_SCALE_FACTOR") == factor
+        assert controller.settings.video_dir == session
+        assert controller.preferences().video_dir != session
+        window.downloads_button.click()
+    finally:
+        resume.set()
+    wait_for(lambda: not controller.busy and window.pages.fade.state() == QAbstractAnimation.State.Stopped)
+    assert window.input_hint.text() == "Still inspecting" and window.quality.count() == 3
+    assert window.downloads_button.isChecked() and window.pages.currentWidget() is window.downloads_page
+    assert window.folder.text() == str(session) and not window.activity.cards
+
+
+@pytest.mark.parametrize("draft", ["", "brave"])
+def test_cookie_retry_while_editing_settings(window, controller, engine, draft):
+    def download(request, *, retry_browser, **kwargs):
+        assert retry_browser(DownloadError(ErrorCode.AUTH_REQUIRED, "Sign in")) == "edge"
+        return SUCCESS
+
+    engine.download.side_effect = download
+    window.source.setText(URL)
+    window.add_button.click()
+    window.settings_button.click()
+    page = window.settings_page
+    page.rate_limit.setEditText("2M")
+    if draft:
+        page.browser.setCurrentText(draft)
+    wait_for(lambda: window.findChild(CookieDialog) is not None)
+    dialog = window.findChild(CookieDialog)
+    dialog.browser.setCurrentText("edge")
+    dialog.remember.setChecked(True)
+    dialog.accept()
+    wait_for(lambda: not controller.busy)
+    assert controller.preferences().cookies.browser == "edge"
+    assert page.isVisible() and page.browser.currentData() == (draft or "edge")
+    page.save_button.click()
+    assert controller.preferences().cookies.browser == (draft or "edge")
+    assert controller.settings.rate_limit == "2M"
+    window.downloads_button.click()
+    card, = window.activity.cards.values()
+    assert card.folder.isVisible() and card.state is JobState.COMPLETED
+
+
 def test_audio_defaults_and_temporary_environment_override(controller, engine, tmp_path, monkeypatch):
     override = tmp_path / "session"
     monkeypatch.setenv("YT_MUSIC_DIR", str(override))
@@ -666,6 +823,93 @@ def test_progress_burst_coalesces_and_flushes_before_stage(controller, engine, t
     assert updates[-3:] == [
         (JobState.DOWNLOADING, 5500), (JobState.POSTPROCESSING, 5500), (JobState.COMPLETED, 5500),
     ]
+
+
+@pytest.mark.parametrize("width,scale,override,factor,font", [
+    (1920, "auto", None, None, 15),
+    (2560, "auto", None, None, 16),
+    (3840, "auto", None, None, 18),
+    (3840, "175", None, "1.75", 15),
+    (2560, "200", "1.25", "1.25", 15),
+])
+def test_desktop_startup_on_virtual_screen(tmp_path, width, scale, override, factor, font):
+    # Qt reads scaling once. Use a fresh process with a 1x virtual monitor and its own home.
+    profile = tmp_path / ".yt-cli"
+    profile.mkdir()
+    (profile / "config.json").write_text(json.dumps({"ui_scale": scale}), encoding="utf-8")
+    screen = {"width": width, "height": width * 9 // 16, "logicalDpi": 96, "logicalBaseDpi": 96}
+    (tmp_path / "monitor.json").write_text(json.dumps({"screens": [screen]}), encoding="utf-8")
+    env = dict(
+        os.environ, HOME=str(tmp_path), USERPROFILE=str(tmp_path),
+        PYTHONPATH=str(Path(__file__).resolve().parents[1]),
+        QT_QPA_PLATFORM="offscreen:configfile=monitor.json",
+    )
+    for key in ("QT_SCALE_FACTOR", "QT_SCREEN_SCALE_FACTORS", "QT_SCALE_FACTOR_ROUNDING_POLICY"):
+        env.pop(key, None)
+    if override:
+        env["QT_SCALE_FACTOR"] = override
+    probe = """
+import json
+import os
+from PySide6 import QtWidgets
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QGuiApplication
+import downlow_gui
+
+QGuiApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.Round)
+
+
+class Application(QtWidgets.QApplication):
+    def __init__(self, args):
+        assert QGuiApplication.highDpiScaleFactorRoundingPolicy() == Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
+        factor = os.environ.get("QT_SCALE_FACTOR")
+        super().__init__(args)
+        self.factor = factor
+
+    def exec(self):
+        window = next(w for w in self.topLevelWidgets() if w.isVisible())
+        print(json.dumps([self.factor, window.devicePixelRatioF(), window.source.font().pixelSize(),
+                          window.width(), window.height()]))
+        window.close()
+        return 0
+
+
+QtWidgets.QApplication = Application
+raise SystemExit(downlow_gui.main())
+"""
+    result = subprocess.run(
+        [sys.executable, "-B", "-c", probe], env=env, cwd=tmp_path,
+        capture_output=True, text=True, timeout=15,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == [factor, float(factor or 1), font, 1040, 700]
+
+
+def test_rail_and_scrollable_settings_at_compact_and_maximized_sizes(window, app):
+    pills = window.statusBar().findChildren(QFrame, "tool")
+    assert [pill.accessibleName().split(" — ")[0] for pill in pills] == ["yt-dlp", "FFmpeg", "ffprobe", "Deno"]
+    window.settings_button.click()
+    page = window.settings_page
+    # Limit the offscreen backing store to a physical 4K screen even at fractional scale.
+    dpr = max(1.0, window.devicePixelRatioF())
+    wide = (round(3840 / dpr), round(2160 / dpr))
+    for width, height in (wide, (680, 458), (1440, 850), (720, 500)):
+        window.resize(width, height)
+        app.processEvents()
+        assert window.rail.name.isVisible() == (width >= 960)
+        assert window.settings_button.accessibleName() == "Settings"
+        assert all(pill.isVisible() for pill in pills)
+        left_gap = window.pages.x() - window.rail.width()
+        right_gap = window.width() - window.pages.geometry().right() - 1
+        assert abs(left_gap - right_gap) <= 1 and window.pages.width() <= 1120
+        assert page.scroll.horizontalScrollBar().maximum() == 0
+        assert page.ui_scale.isVisible() and page.save_button.isVisible()
+        bar = page.scroll.verticalScrollBar()
+        assert (bar.maximum() > 0) == (height < 700)
+        bar.setValue(bar.maximum())
+        app.processEvents()
+        assert page.cookies_file.visibleRegion().boundingRect() == page.cookies_file.rect()
+        bar.setValue(0)
 
 
 @pytest.mark.parametrize("width,height", [(1920, 1080), (2560, 1440), (3840, 2160), (960, 540)])
