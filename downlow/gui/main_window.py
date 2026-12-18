@@ -5,17 +5,20 @@ from PySide6.QtCore import QSignalBlocker, QSize, Qt, QUrl, Slot
 from PySide6.QtGui import QCloseEvent, QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (
     QCheckBox, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
-    QLabel, QLineEdit, QMainWindow, QPushButton, QSizePolicy, QVBoxLayout, QWidget,
+    QLineEdit, QMainWindow, QSizePolicy, QVBoxLayout, QWidget,
 )
 
 from downlow import DownloadMode, DownloadRequest, SponsorBlock, SubtitleTrack
 from downlow.commands import ENGLISH_SUBTITLES
 
-from .activity import MODES, Activity
+from .activity import Activity
 from .controller import Job, JobState, QueueController
-from .dialogs import QUALITIES, SPONSORS, CookieDialog, DetailsDialog, SettingsDialog, SubtitleDialog
+from .dialogs import CookieDialog, DetailsDialog, SubtitleDialog
+from .job_card import MODES
+from .navigation import Rail, Workspace
+from .settings_page import QUALITIES, SPONSORS, SettingsPage
 from .source import SourceInput
-from .style import ACCENT, AMBER, ComboBox, ElidedLabel, apply_theme, icon
+from .style import ACCENT, AMBER, Button, ComboBox, ElidedLabel, apply_theme, icon, label
 from .worker import CookiePrompt, InspectionRequest, InspectionResult
 
 
@@ -30,24 +33,46 @@ class MainWindow(QMainWindow):
         self._closing = False
         self.setWindowTitle("Downlow")
         self.setWindowIcon(icon("download", ACCENT))
-        self.setMinimumSize(800, 500)
+        base = apply_theme(self, auto_scale=self.controller.settings.ui_scale == "auto")
+        self.setMinimumSize(680 + 40 * (base - 15), 458 + 14 * (base - 15))
         # Qt reports logical pixels, including on monitors with fractional scaling.
         screen = QGuiApplication.primaryScreen()
         initial = QSize(1040, 700)
         if screen:
             initial = initial.boundedTo(screen.availableGeometry().size() * 0.85)
         self.resize(initial.expandedTo(self.minimumSize()))
-        apply_theme(self)
 
         root = QWidget()
         self.setCentralWidget(root)
-        layout = QVBoxLayout(root)
-        layout.setContentsMargins(24, 16, 24, 12)
-        layout.setSpacing(12)
-        layout.addLayout(self._header())
-        layout.addWidget(self._options())
+        shell = QHBoxLayout(root)
+        shell.setContentsMargins(0, 0, 0, 0)
+        shell.setSpacing(0)
+        self.rail = Rail()
+        self.downloads_button = self.rail.downloads
+        self.settings_button = self.rail.settings
+        shell.addWidget(self.rail)
+        self.content = QHBoxLayout()
+        shell.addLayout(self.content, 1)
+        self.pages = Workspace()
+        self.pages.setMaximumWidth(1120)
+        self.content.addStretch()
+        self.content.addWidget(self.pages, 1)
+        self.content.addStretch()
+        self.downloads_page = QWidget()
+        self.workspace = QVBoxLayout(self.downloads_page)
+        self.workspace.setContentsMargins(0, 0, 0, 0)
+        self.workspace.addLayout(self._header())
+        self.panel = self._options()
+        self.workspace.addWidget(self.panel)
         self.activity = Activity()
-        layout.addWidget(self.activity, 1)
+        self.workspace.addWidget(self.activity, 1)
+        self.settings_page = SettingsPage(self.controller)
+        self.pages.addWidget(self.downloads_page)
+        self.pages.addWidget(self.settings_page)
+        self.downloads_button.clicked.connect(self._downloads)
+        self.settings_button.clicked.connect(self._settings)
+        self.controller.download_defaults_changed.connect(self._apply_defaults)
+        self._fit_workspace()
         self._status_bar()
 
         self.activity.cancel_requested.connect(self.controller.cancel)
@@ -70,31 +95,31 @@ class MainWindow(QMainWindow):
             self._notice("yt-dlp is missing. Add it to bin or PATH and restart Downlow.")
         self.source.setFocus()
 
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._fit_workspace()
+
+    def _fit_workspace(self) -> None:
+        narrow = self.width() < 960
+        short = self.height() < 570
+        self.rail.set_compact(narrow)
+        self.source.setPlaceholderText("Paste a URL" if self.width() < 830 else "Paste a URL or drop a links file")
+        x, y = (15 if narrow else 28), (10 if short else 22)
+        self.content.setContentsMargins(x, y, x, y)
+        self.workspace.setSpacing(10 if short else 18)
+        pad = 12 if short or narrow else 18
+        self.panel.layout().setContentsMargins(pad, pad, pad, pad)
+        self.panel.layout().setSpacing(9 if short else 15)
+
     def _header(self) -> QHBoxLayout:
         header = QHBoxLayout()
-        header.setSpacing(11)
-        logo = QLabel()
-        logo.setObjectName("logo")
-        logo.setFixedSize(35, 35)
-        logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        logo.setPixmap(icon("download", "#0c2923").pixmap(23, 23))
-        header.addWidget(logo)
-        title = QLabel("Downlow")
-        title.setObjectName("brand")
-        header.addWidget(title)
+        header.setSpacing(14)
+        header.addWidget(label("Downloads", "title"))
         self.input_hint = ElidedLabel()
-        self.input_hint.setObjectName("hint")
-        self.input_hint.setTextFormat(Qt.TextFormat.PlainText)
-        self.input_hint.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         header.addWidget(self.input_hint, 1)
-        self.open_folder = QPushButton(icon("folder"), "Open folder")
-        self.open_folder.setObjectName("quiet")
+        self.open_folder = Button("Open folder", "folder", role="quiet")
         self.open_folder.clicked.connect(self._open_folder)
         header.addWidget(self.open_folder)
-        self.settings_button = QPushButton(icon("settings"), "Settings")
-        self.settings_button.setObjectName("quiet")
-        self.settings_button.clicked.connect(self._settings)
-        header.addWidget(self.settings_button)
         return header
 
     def _options(self) -> QFrame:
@@ -102,20 +127,16 @@ class MainWindow(QMainWindow):
         panel.setObjectName("panel")
         panel.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         layout = QVBoxLayout(panel)
-        layout.setContentsMargins(18, 18, 18, 18)
-        layout.setSpacing(15)
         top = QHBoxLayout()
         top.setSpacing(9)
         self.source = SourceInput()
         self.source.setObjectName("source")
         self.source.setAccessibleName("URL or links file")
-        self.source.setPlaceholderText("Paste a video URL, playlist, multiple links or a file path")
         self.source.setClearButtonEnabled(True)
         self.source.addAction(icon("link"), QLineEdit.ActionPosition.LeadingPosition)
-        self.paste_button = QPushButton(icon("paste"), "Paste")
-        self.inspect_button = QPushButton(icon("inspect"), "Inspect")
-        self.add_button = QPushButton(icon("plus", "#0c2923"), "Add to queue")
-        self.add_button.setObjectName("primary")
+        self.paste_button = Button("Paste", "paste")
+        self.inspect_button = Button("Inspect", "inspect")
+        self.add_button = Button("Add to queue", "plus", role="primary", color="#FFFFFF")
         top.addWidget(self.source, 1)
         for button in (self.paste_button, self.inspect_button, self.add_button):
             button.setIconSize(QSize(17, 17))
@@ -123,14 +144,15 @@ class MainWindow(QMainWindow):
         layout.addLayout(top)
 
         fields = QGridLayout()
-        fields.setHorizontalSpacing(13)
+        fields.setHorizontalSpacing(12)
         fields.setVerticalSpacing(6)
         self.mode = ComboBox()
-        for value, label in MODES.items():
-            self.mode.addItem(label, value)
+        for value, name in MODES.items():
+            self.mode.addItem(name, value)
         self.quality = ComboBox()
-        self.quality.setToolTip("Inspect a single video to see available resolutions.")
-        self.subtitle_button = QPushButton("Off")
+        self.quality.setProperty("numeric", True)
+        self.quality.setToolTip("Maximum video quality. Inspect a video to see available resolutions.")
+        self.subtitle_button = Button("Off")
         self.subtitle_button.setToolTip("Choose English or inspect a video to see all its tracks.")
         self.subtitle_button.setObjectName("subtitle")
         self.sponsor = ComboBox()
@@ -140,32 +162,30 @@ class MainWindow(QMainWindow):
             ("Mode", self.mode), ("Quality", self.quality),
             ("Subtitles", self.subtitle_button), ("SponsorBlock", self.sponsor),
         ]):
-            label = QLabel(name)
-            label.setObjectName("field")
-            label.setBuddy(field)
+            caption = label(name, "field")
+            caption.setBuddy(field)
             field.setAccessibleName(name)
             field.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-            fields.addWidget(label, 0, column)
+            fields.addWidget(caption, 0, column)
             fields.addWidget(field, 1, column)
-            fields.setColumnStretch(column, (12, 11, 9, 12)[column])
-        fields.addWidget(self.playlist, 1, 4)
+            fields.setColumnStretch(column, (30, 19, 20, 31)[column])
         layout.addLayout(fields)
 
         folder = QHBoxLayout()
         folder.setSpacing(10)
         self.folder = QLineEdit()
+        self.folder.setObjectName("folder")
         self.folder.setAccessibleName("Output folder")
         self.folder.setReadOnly(True)
         self.folder.addAction(icon("folder"), QLineEdit.ActionPosition.LeadingPosition)
-        self.browse_button = QPushButton("Browse…")
+        self.browse_button = Button("Browse…", role="action")
         self.browse_button.setToolTip("Change the output folder for this session.")
         folder.addWidget(self.folder, 1)
         folder.addWidget(self.browse_button)
+        folder.addSpacing(8)
+        folder.addWidget(self.playlist)
         layout.addLayout(folder)
-        self.message = ElidedLabel()
-        self.message.setObjectName("error")
-        self.message.setTextFormat(Qt.TextFormat.PlainText)
-        self.message.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.message = ElidedLabel(role="error")
         self.message.hide()
         layout.addWidget(self.message)
 
@@ -186,7 +206,7 @@ class MainWindow(QMainWindow):
     def _status_bar(self) -> None:
         bar = self.statusBar()
         bar.setSizeGripEnabled(False)
-        bar.setMinimumHeight(34)
+        bar.setMinimumHeight(38)
         bar.setContentsMargins(14, 0, 16, 0)
         bar.showMessage("Ready")
         tools = self.controller.tools
@@ -194,15 +214,20 @@ class MainWindow(QMainWindow):
             ("yt-dlp", tools.yt_dlp), ("FFmpeg", tools.ffmpeg),
             ("ffprobe", tools.ffprobe), ("Deno", tools.deno),
         ):
-            indicator = QLabel()
-            indicator.setPixmap(icon("check" if path else "missing", ACCENT if path else AMBER).pixmap(16, 16))
-            label = QLabel(name + "  ")
-            label.setObjectName("tool")
+            pill = QFrame()
+            pill.setObjectName("tool")
+            pill.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
             status = f"{name} — {path or 'Missing'}"
-            label.setAccessibleName(status)
-            for item in (indicator, label):
-                item.setToolTip(status)
-                bar.addPermanentWidget(item)
+            pill.setToolTip(status)
+            pill.setAccessibleName(status)
+            row = QHBoxLayout(pill)
+            row.setContentsMargins(8, 2, 9, 2)
+            row.setSpacing(4)
+            indicator = label("", "indicator")
+            indicator.setPixmap(icon("check" if path else "missing", ACCENT if path else AMBER).pixmap(14, 14))
+            row.addWidget(indicator)
+            row.addWidget(label(name, "toolName"))
+            bar.addPermanentWidget(pill)
 
     @Slot(str)
     def _notice(self, text: str) -> None:
@@ -221,11 +246,13 @@ class MainWindow(QMainWindow):
         self.source.setFocus()
 
     @Slot()
+    def _downloads(self) -> None:
+        self.pages.navigate(self.downloads_page)
+        self.source.setFocus()
+
+    @Slot()
     def _settings(self) -> None:
-        dialog = SettingsDialog(self.controller, self)
-        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        dialog.accepted.connect(self._apply_defaults)
-        dialog.open()
+        self.pages.navigate(self.settings_page)
 
     @Slot()
     def _apply_defaults(self) -> None:
@@ -311,13 +338,14 @@ class MainWindow(QMainWindow):
         self.quality.clear()
         self.quality.addItem("Best", None)
         for height in QUALITIES:
-            self.quality.addItem(f"Up to {height}p", height)
+            self.quality.addItem(f"{height}p", height)
         if video:
             self._select_quality(settings.default_quality)
         self._subtitles = ENGLISH_SUBTITLES if video and settings.default_subtitles == "en" else ()
         self.subtitle_button.setText("English" if self._subtitles else "Off")
         self.quality.setEnabled(video)
         self.subtitle_button.setEnabled(video)
+        self.inspect_button.setIcon(icon("inspect"))
         self.inspect_button.setText("Inspect")
         self.inspect_button.setEnabled(video and not self.playlist.isChecked())
         self.add_button.setEnabled(True)
@@ -325,7 +353,7 @@ class MainWindow(QMainWindow):
     def _select_quality(self, height: int | None) -> None:
         if height is not None:
             if self.quality.findData(height) < 0:
-                self.quality.addItem(f"Up to {height}p", height)
+                self.quality.addItem(f"{height}p", height)
             self.quality.setCurrentIndex(self.quality.findData(height))
 
     @Slot()
@@ -387,6 +415,7 @@ class MainWindow(QMainWindow):
                 self._notice("Inspect one video at a time. You can add multiple links directly to the queue.")
                 return
             self._reset_inspection()
+            self.inspect_button.setIcon(icon("stop"))
             self.inspect_button.setText("Cancel")
             self.quality.setEnabled(False)
             self.subtitle_button.setEnabled(False)
@@ -444,6 +473,7 @@ class MainWindow(QMainWindow):
             self.inspect_button.setEnabled(job.cancellable)
             return
         self._inspecting = None
+        self.inspect_button.setIcon(icon("inspect"))
         self.inspect_button.setText("Inspect")
         self.inspect_button.setEnabled(True)
         self.quality.setEnabled(True)

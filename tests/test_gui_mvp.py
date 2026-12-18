@@ -23,7 +23,7 @@ from downlow import (
     Stage, StageEvent, StartedEvent, SubtitleTrack, ToolSet, VideoMetadata, WarningEvent, load_settings,
 )
 from downlow.gui.controller import JobState, QueueController
-from downlow.gui.dialogs import CookieDialog, DetailsDialog, SettingsDialog, SubtitleDialog
+from downlow.gui.dialogs import CookieDialog, DetailsDialog, SubtitleDialog
 from downlow.gui.main_window import MainWindow
 from downlow.gui.worker import JobWorker
 from downlow.metadata import MetadataError
@@ -211,7 +211,7 @@ def test_inspect_off_thread_and_submit_choices(window, controller, engine, app, 
     assert not window.add_button.isEnabled()
     wait_for(lambda: not controller.busy)
     assert not cache.exists()
-    assert window.activity.table.rowCount() == 0
+    assert not window.activity.cards
     assert window.input_hint.text() == "Video inspected"
     assert window.quality.currentText() == "Best"
     assert window.quality.count() == 3
@@ -236,8 +236,8 @@ def test_inspect_off_thread_and_submit_choices(window, controller, engine, app, 
     assert request.cookies == CookieSettings("edge")
     assert window.source.text() == ""
     assert window.subtitle_button.text() == "Off"
-    assert window.activity.table.rowCount() == 1
-    assert window.activity.table.item(0, 1).text() == "Completed"
+    card, = window.activity.cards.values()
+    assert card.stage.text() == "Completed"
 
 
 def test_stale_inspection_cannot_change_new_target(window, engine, controller, tmp_path):
@@ -267,7 +267,7 @@ def test_inspection_failure_renders_and_reenables(window, controller, engine):
     assert window.message.text() == error.message and window.message.isVisible()
     assert window.inspect_button.isEnabled() and window.add_button.isEnabled()
     assert window.input_hint.text() == "Inspection failed"
-    assert window.activity.table.rowCount() == 0
+    assert not window.activity.cards
 
 
 def test_cancel_inspection_before_context_returns(controller, engine):
@@ -435,13 +435,13 @@ def test_activity_updates_and_cancel_button(window, controller, engine):
     window.add_button.click()
     job = next(iter(controller.jobs.values()))
     wait_for(lambda: job.progress is not None)
-    table = window.activity.table
-    assert "Limited resolution" in table.item(0, 0).text()
-    assert "2/4" in table.item(0, 0).text()
-    assert table.cellWidget(0, 2).bar.value() == 25
-    assert table.item(0, 3).text() == "1.0 MiB/s"
-    assert table.item(0, 4).text() == "01:05"
-    cancel = table.cellWidget(0, 5).findChild(QPushButton)
+    card = window.activity.cards[job.job_id]
+    assert card.message.text() == "Limited resolution"
+    assert card.index.text() == "2/4"
+    assert card.percent.text() == "25%"
+    assert card.speed.text() == "1.0 MiB/s"
+    assert card.eta.text() == "ETA 01:05"
+    cancel = card.cancel
     assert cancel.isVisible()
     cancel.click()
     wait_for(lambda: not controller.busy)
@@ -517,7 +517,7 @@ def test_stop_with_unanswered_cookie_dialog(window, controller, engine, action):
     dialog.remember.setChecked(True)
     assert dialog.isVisible()
     if action == "button":
-        window.activity.table.cellWidget(0, 5).findChild(QPushButton).click()
+        next(iter(window.activity.cards.values())).cancel.click()
     elif action == "window_close":
         window.close()
     else:
@@ -540,23 +540,28 @@ def test_settings_browse_save_and_apply_to_inspected_video(window, controller, e
     monkeypatch.setattr(QFileDialog, "getExistingDirectory", browse)
     monkeypatch.setattr(QFileDialog, "getOpenFileName", pick_file)
     window.settings_button.click()
-    dialog = window.findChild(SettingsDialog)
-    assert dialog.isModal() and dialog.rate_limit.currentText() == "Unlimited"
-    for button in dialog.findChildren(QPushButton):
+    page = window.settings_page
+    assert window.pages.currentWidget() is page and not page.isWindow()
+    assert QApplication.activeModalWidget() is None and page.rate_limit.currentText() == "Unlimited"
+    for button in page.findChildren(QPushButton):
         if button.text() == "Browse…":
             button.click()
     assert browse.call_count == 2
     assert all(len(call.args) == 3 and not call.kwargs for call in browse.call_args_list)
     assert len(pick_file.call_args.args) == 4 and not pick_file.call_args.kwargs
-    dialog.rate_limit.setEditText("1.5M")
-    dialog.container.setCurrentIndex(dialog.container.findData("mp4"))
-    dialog.quality.setCurrentIndex(dialog.quality.findData(1080))
-    dialog.subtitles.setCurrentIndex(dialog.subtitles.findData("en"))
-    dialog.sponsor.setCurrentIndex(dialog.sponsor.findData(SponsorBlock.SKIP.value))
-    dialog.browser.setCurrentIndex(dialog.browser.findData("edge"))
-    dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Save).click()
+    page.rate_limit.setEditText("1.5M")
+    page.container.setCurrentIndex(page.container.findData("mp4"))
+    page.quality.setCurrentIndex(page.quality.findData(1080))
+    page.subtitles.setCurrentIndex(page.subtitles.findData("en"))
+    page.sponsor.setCurrentIndex(page.sponsor.findData(SponsorBlock.SKIP.value))
+    page.browser.setCurrentIndex(page.browser.findData("edge"))
+    page.ui_scale.setCurrentIndex(page.ui_scale.findData("150"))
+    page.save_button.click()
+    assert page.feedback.text() == "Settings saved"
+    window.downloads_button.click()
+    assert window.pages.currentWidget() is window.downloads_page
     settings = load_settings(controller.config_file)
-    assert settings == controller.settings
+    assert settings == controller.settings and settings.ui_scale == "150"
     assert (settings.video_dir, settings.music_dir) == (video, music)
     assert settings.cookies == CookieSettings("edge", str(cookies))
     assert not video.exists() and not music.exists()
@@ -581,26 +586,29 @@ def test_settings_browse_save_and_apply_to_inspected_video(window, controller, e
     assert request.rate_limit == "1.5M" and request.container == "mp4"
     assert request.quality == 800 and request.subtitles == (TRACKS[1],)
     assert request.destination == video and request.cookies == settings.cookies
-    assert window.activity.table.item(0, 0).text() == f"The mountain • 雪\n{URL}"
+    card, = window.activity.cards.values()
+    assert card.title.text() == "The mountain • 雪" and card.url.text() == URL
+    assert "800p" in card.mode.text()
 
 
-def test_settings_validation_and_failed_write_keep_dialog_open(window, controller, monkeypatch):
+def test_settings_validation_and_failed_write_preserve_draft(window, controller, monkeypatch):
     initial = controller.settings
     original = controller.config_file.read_bytes()
     window.settings_button.click()
-    dialog = window.findChild(SettingsDialog)
-    dialog.rate_limit.setEditText("0M")
-    dialog.accept()
-    assert dialog.isVisible() and "positive" in dialog.error.text()
-    dialog.rate_limit.setCurrentText("500K")
-    dialog.video_dir.clear()
-    dialog.accept()
-    assert dialog.isVisible() and "folder" in dialog.error.text()
-    dialog.video_dir.setText(str(initial.video_dir))
+    page = window.settings_page
+    page.rate_limit.setEditText("0M")
+    page.save_button.click()
+    assert page.isVisible() and "positive" in page.feedback.text()
+    page.rate_limit.setCurrentText("500K")
+    page.video_dir.clear()
+    page.save_button.click()
+    assert page.isVisible() and "folder" in page.feedback.text()
+    page.video_dir.setText(str(initial.video_dir))
     monkeypatch.setattr("downlow.gui.controller.save_settings", Mock(side_effect=PermissionError("Read only")))
-    dialog.accept()
-    assert dialog.isVisible() and "Read only" in dialog.error.text()
-    dialog.reject()
+    page.save_button.click()
+    assert page.isVisible() and "Read only" in page.feedback.text()
+    page.discard_button.click()
+    assert page.rate_limit.currentText() == "Unlimited"
     assert controller.settings == initial and controller.config_file.read_bytes() == original
 
 
@@ -676,7 +684,7 @@ def test_screen_sizing_and_minimum_layout(controller, app, monkeypatch, width, h
         initial = panel.height()
         view.resize(view.minimumSize())
         app.processEvents()
-        assert panel.height() == initial
+        assert panel.height() <= initial  # Compact spacing recovers room for the queue.
         view._notice("Long error message " * 100)
         app.processEvents()
         controls = (view.source, view.paste_button, view.inspect_button, view.add_button, view.mode,
@@ -707,8 +715,8 @@ def test_retry_details_open_and_clear(window, controller, engine, app, tmp_path,
     original = DownloadRequest((URL,), tmp_path, rate_limit="2M", container="mp4")
     key = controller.enqueue(original, title="Test film")
     wait_for(lambda: not controller.busy)
-    table = window.activity.table
-    actions = table.cellWidget(0, 5)
+    cards = window.activity.cards
+    actions = cards[key]
     assert actions.retry.isVisible() and actions.details.isVisible() and not actions.cancel.isVisible()
     assert len(controller.jobs[key].diagnostics) <= 16384
     actions.details.click()
@@ -721,17 +729,19 @@ def test_retry_details_open_and_clear(window, controller, engine, app, tmp_path,
     controller.set_output_dir(DownloadMode.VIDEO, tmp_path / "new location")
     actions.retry.click()
     wait_for(lambda: not controller.busy)
-    assert table.rowCount() == 2 and table.item(1, 0).text().startswith("Test film")
+    assert len(cards) == 2
+    retry = cards[next(reversed(cards))]
+    assert retry.title.text() == "Test film"
     assert engine.download.call_args.args[0] == original
     assert engine.download.call_args.kwargs["cancel"] is not engine.download.call_args_list[0].kwargs["cancel"]
     assert controller.jobs[key].state is JobState.FAILED
     opened = Mock(return_value=True)
     monkeypatch.setattr(QDesktopServices, "openUrl", opened)
-    table.cellWidget(1, 5).open_file.click()
-    table.cellWidget(1, 5).folder.click()
+    retry.open_file.click()
+    retry.folder.click()
     assert [Path(call.args[0].toLocalFile()) for call in opened.call_args_list] == [output, output.parent]
     window.activity.clear_button.click()
-    assert not controller.jobs and table.rowCount() == 0 and not window.activity.rows
+    assert not controller.jobs and not window.activity.cards and window.activity.list_layout.count() == 0
     assert window.activity.stack.currentIndex() == 0 and not window.activity.clear_button.isEnabled()
 
 
@@ -750,14 +760,14 @@ def test_clear_keeps_active_and_queued_actions_bound_to_job_ids(window, controll
         controller.enqueue(DownloadRequest((URL,), tmp_path / str(i))) for i in range(3)
     ]
     wait_for(running.is_set)
-    table = window.activity.table
-    assert table.rowCount() == 3 and not table.cellWidget(0, 5).open_file.isVisible()
+    cards = window.activity.cards
+    assert len(cards) == 3 and not cards[first].open_file.isVisible()
     window.activity.clear_button.click()
-    assert first not in controller.jobs and window.activity.rows == {active: 0, pending: 1}
-    table.cellWidget(1, 5).cancel.click()
+    assert first not in controller.jobs and list(cards) == [active, pending]
+    cards[pending].cancel.click()
     assert controller.jobs[pending].state is JobState.CANCELLED
-    table.cellWidget(1, 5).retry.click()
-    table.cellWidget(0, 5).cancel.click()
+    cards[pending].retry.click()
+    cards[active].cancel.click()
     wait_for(lambda: not controller.busy)
     assert [job.state for job in controller.jobs.values()] == [
         JobState.CANCELLED, JobState.CANCELLED, JobState.COMPLETED,
@@ -777,7 +787,7 @@ def test_clear_on_completion_before_thread_finishes(window, controller, engine, 
     keys = [controller.enqueue(DownloadRequest((url,), tmp_path)) for url in (URL, OTHER)]
     wait_for(lambda: not controller.busy)
     assert completed == keys and engine.download.call_count == 2
-    assert not controller.jobs and not window.activity.rows
+    assert not controller.jobs and not window.activity.cards
 
 
 def test_cancel_inspection_from_input_bar(window, engine, controller):
@@ -795,7 +805,7 @@ def test_cancel_inspection_from_input_bar(window, engine, controller):
     assert window.inspect_button.text() == "Cancel"
     window.inspect_button.click()
     wait_for(lambda: not controller.busy)
-    assert window.activity.table.rowCount() == 0
+    assert not window.activity.cards
     assert window.input_hint.text() == "Inspection cancelled"
     assert window.add_button.isEnabled() and window.inspect_button.text() == "Inspect"
 

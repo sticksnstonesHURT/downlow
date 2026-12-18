@@ -64,6 +64,8 @@ class QueueController(QObject):
     jobs_removed = Signal(object)
     inspection_ready = Signal(InspectionResult)
     cookie_requested = Signal(CookiePrompt)
+    browser_remembered = Signal(str)
+    download_defaults_changed = Signal()
     notice = Signal(str)
     idle = Signal()
 
@@ -101,8 +103,14 @@ class QueueController(QObject):
         return load_settings(self.config_file, environ={}, warn=self.notice.emit)
 
     def save_preferences(self, settings: Settings) -> None:
+        previous = self.preferences()
         save_settings(settings, self.config_file)
+        # A display preference shouldn't reset session paths or cancel an inspection.
+        if settings == replace(previous, ui_scale=settings.ui_scale):
+            self.settings = replace(self.settings, ui_scale=settings.ui_scale)
+            return
         self.settings = load_settings(self.config_file, warn=self.notice.emit)
+        self.download_defaults_changed.emit()
 
     def inspect(self, url: str) -> str:
         return self.enqueue(InspectionRequest(url, self.settings.cookies))
@@ -195,7 +203,7 @@ class QueueController(QObject):
             job.result = event.result
             job.state = _OUTCOMES[event.result.status]
             job.error = event.result.error
-            # The row may be cleared as soon as we publish its terminal state.
+            # The card may be cleared as soon as we publish its terminal state.
             worker = self._worker
             if worker and job.state in (JobState.FAILED, JobState.PARTIAL):
                 job.diagnostics = worker.diagnostics
@@ -221,6 +229,7 @@ class QueueController(QObject):
             save_cookie_browser(browser, self.config_file)
             saved = load_settings(self.config_file, warn=self.notice.emit)
             self.settings = replace(self.settings, cookies=saved.cookies)
+            self.browser_remembered.emit(browser)
         except OSError as exc:
             self.notice.emit(f"Could not save browser preference: {exc}")
 
