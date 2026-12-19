@@ -11,11 +11,11 @@ from PySide6.QtWidgets import (
 )
 
 from downlow import DownloadError, ErrorCode, SubtitleTrack
-from downlow.commands import ENGLISH_SUBTITLES
 from downlow.config import VALID_BROWSERS
 
 from .controller import Job
 from .style import ComboBox
+from .worker import redact_diagnostics
 
 
 def _starting_directory(initial: str) -> Path:
@@ -40,10 +40,14 @@ def _starting_directory(initial: str) -> Path:
 def choose_path(
     field: QLineEdit, title: str, selected: Callable[[str], None], *, scale: float, file: bool = False,
 ) -> None:
+    if field.property("locatingDirectory"):
+        return
+    field.setProperty("locatingDirectory", True)
     initial = field.text()
 
     def show(directory: Path) -> None:
-        if not field.isVisible() or field.text() != initial:
+        field.setProperty("locatingDirectory", False)
+        if not field.isVisible() or not field.isEnabled() or field.text() != initial:
             return
         dialog = QFileDialog(field.window(), title, str(directory))
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
@@ -63,7 +67,11 @@ def choose_path(
     def locate() -> None:
         # Mounted drives can be slow. Only construct widgets back on the GUI thread.
         directory = _starting_directory(initial)
-        QTimer.singleShot(0, field, lambda: show(directory))
+        try:
+            QTimer.singleShot(0, field, lambda: show(directory))
+        except RuntimeError:
+            # The owning window can be destroyed while a drive is responding.
+            return
 
     QThreadPool.globalInstance().start(locate)
 
@@ -78,7 +86,7 @@ class DetailsDialog(QDialog):
         message = job.error.message if job.error else job.state.value
         self.report = QPlainTextEdit()
         self.report.setReadOnly(True)
-        self.report.setPlainText(f"{message}\n\n{job.diagnostics}".strip())
+        self.report.setPlainText(f"{redact_diagnostics(message)[:2048]}\n\n{job.diagnostics}".strip())
         layout.addWidget(self.report)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         copy = buttons.addButton("Copy", QDialogButtonBox.ButtonRole.ActionRole)
@@ -122,7 +130,7 @@ class CookieDialog(QDialog):
 
 class SubtitleDialog(QDialog):
     def __init__(
-        self, tracks: tuple[SubtitleTrack, ...] | None, selected: tuple[SubtitleTrack, ...],
+        self, tracks: tuple[SubtitleTrack, ...], selected: tuple[SubtitleTrack, ...],
         parent: QWidget,
     ):
         super().__init__(parent)
@@ -133,11 +141,11 @@ class SubtitleDialog(QDialog):
         layout.setSpacing(12)
         self.options = QListWidget()
         self.options.setAccessibleName("Subtitle tracks")
-        if tracks is None:
-            self._option("English, including automatic captions", ENGLISH_SUBTITLES, bool(selected))
-        for track in tracks or ():
+        for track in tracks:
             kind = "Automatic" if track.is_auto else "Uploaded"
-            self._option(f"{track.name} ({track.code})  ·  {kind}", (track,), track in selected)
+            item = QListWidgetItem(f"{track.name} ({track.code})  ·  {kind}", self.options)
+            item.setData(Qt.ItemDataRole.UserRole, track)
+            item.setCheckState(Qt.CheckState.Checked if track in selected else Qt.CheckState.Unchecked)
         layout.addWidget(QLabel("Select tracks to embed, or leave all unchecked to skip."))
         layout.addWidget(self.options)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel | QDialogButtonBox.StandardButton.Ok)
@@ -146,15 +154,10 @@ class SubtitleDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
 
-    def _option(self, label: str, tracks: tuple[SubtitleTrack, ...], checked: bool) -> None:
-        item = QListWidgetItem(label, self.options)
-        item.setData(Qt.ItemDataRole.UserRole, tracks)
-        item.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
-
     def selection(self) -> tuple[SubtitleTrack, ...]:
         tracks = []
         for index in range(self.options.count()):
             item = self.options.item(index)
             if item.checkState() == Qt.CheckState.Checked:
-                tracks.extend(item.data(Qt.ItemDataRole.UserRole))
+                tracks.append(item.data(Qt.ItemDataRole.UserRole))
         return tuple(tracks)

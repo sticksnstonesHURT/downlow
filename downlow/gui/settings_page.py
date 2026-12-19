@@ -3,7 +3,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QSignalBlocker, Qt, Slot
 from PySide6.QtWidgets import (
-    QFrame, QGridLayout, QHBoxLayout, QScrollArea,
+    QFrame, QGridLayout, QHBoxLayout, QLineEdit, QScrollArea,
     QSizePolicy, QVBoxLayout, QWidget,
 )
 
@@ -12,7 +12,7 @@ from downlow.config import UI_SCALES, VALID_BROWSERS, valid_rate_limit
 
 from .controller import QueueController
 from .dialogs import choose_path
-from .style import ACCENT, Button, ComboBox, ElidedLabel, LineEdit, icon, label
+from .style import ACCENT, Button, ComboBox, ElidedLabel, icon, label
 
 QUALITIES = (2160, 1440, 1080, 720, 480)
 SPONSORS = {
@@ -177,14 +177,18 @@ class SettingsPage(QWidget):
         self.audio_format.setVisible(not video)
         self.subtitles.setEnabled(video)
         self.container.setEnabled(video)
+        mark = self.sponsor.findData(SponsorBlock.MARK.value)
+        self.sponsor.model().item(mark).setEnabled(video)
+        if not video and self.sponsor.currentIndex() == mark:
+            self.sponsor.setCurrentIndex(0)
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         if hasattr(self, "_columns"):
             self._arrange(2 if self.width() < 710 * self._scale else 3)
 
-    def _path_field(self, grid: QGridLayout, row: int, name: str, *, file: bool = False) -> LineEdit:
-        field = LineEdit()
+    def _path_field(self, grid: QGridLayout, row: int, name: str, *, file: bool = False) -> QLineEdit:
+        field = QLineEdit()
         field.setAccessibleName(name)
         browse = Button("Browse…")
         browse.setAccessibleName(f"Browse for {name.lower()}")
@@ -220,7 +224,6 @@ class SettingsPage(QWidget):
         self.music_dir.setText(str(settings.music_dir))
         self.cookies_file.setText(settings.cookies.file)
         restore_mode(self.mode, self.audio_format, settings.default_mode)
-        self._change_mode()
         for box, value in (
             (self.ui_scale, settings.ui_scale),
             (self.quality, settings.default_quality), (self.container, settings.container),
@@ -231,6 +234,7 @@ class SettingsPage(QWidget):
                 # Preserve existing custom heights and browser profiles.
                 box.addItem(f"{value}p" if box is self.quality else str(value), value)
             box.setCurrentIndex(box.findData(value))
+        self._change_mode()
         self.rate_limit.setCurrentText(settings.rate_limit or "Unlimited")
         self.discard_button.setEnabled(False)
         self.feedback.clear()

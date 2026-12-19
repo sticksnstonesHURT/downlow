@@ -1,10 +1,9 @@
 """URL entry, drag and drop, and background parsing of potential list files."""
 from PySide6.QtCore import QMimeData, QObject, Qt, QThreadPool, QTimer, QUrl, Signal, Slot
+from PySide6.QtWidgets import QLineEdit
 
 from downlow import parse_targets
 from downlow.targets import URL_PATTERN
-
-from .style import LineEdit
 
 
 class _Reader(QObject):
@@ -19,7 +18,7 @@ class _Reader(QObject):
             self.resolved.emit(token, urls, path is not None, "")
 
 
-class SourceInput(LineEdit):
+class SourceInput(QLineEdit):
     feedback = Signal(str)
     failed = Signal(str)
     submitted = Signal(tuple, bool)

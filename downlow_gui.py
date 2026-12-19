@@ -7,11 +7,8 @@ from downlow import load_settings
 
 
 def _apply_ui_scale(scale: str | None = None) -> None:
-    """Qt reads its scale factor during application construction."""
+    """Set the native Qt scale before application construction on supported desktops."""
     if "QT_SCALE_FACTOR" in os.environ:
-        return
-    # Keep Wayland popup coordinates in native logical units. The theme scales the controls.
-    if "WAYLAND_DISPLAY" in os.environ or "WSL_DISTRO_NAME" in os.environ or os.path.exists("/mnt/wslg"):
         return
     if scale is None:
         scale = load_settings().ui_scale
@@ -34,7 +31,10 @@ def main() -> int:
     from downlow.gui.main_window import MainWindow
 
     profile = read_profile()
-    _apply_ui_scale(profile[0].ui_scale)
+    # Wayland/WSLg needs native popup coordinates. Leave scaling to apply_theme there.
+    wayland = "WAYLAND_DISPLAY" in os.environ or "WSL_DISTRO_NAME" in os.environ or os.path.exists("/mnt/wslg")
+    if not wayland:
+        _apply_ui_scale(profile[0].ui_scale)
     QGuiApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication(sys.argv)
     app.setApplicationName("Downlow")

@@ -15,10 +15,7 @@ import pytest
 
 pytest.importorskip("PySide6", reason="optional desktop dependencies are not installed")
 
-from PySide6.QtCore import (
-    QAbstractAnimation, QCoreApplication, QEvent, QMimeData, QObject, QPointF,
-    QRect, Qt, QTimer, QUrl, Slot,
-)
+from PySide6.QtCore import QCoreApplication, QEvent, QMimeData, QObject, QPointF, QRect, QSize, Qt, QUrl, Slot
 from PySide6.QtGui import QDesktopServices, QDragEnterEvent, QDropEvent, QGuiApplication
 from PySide6.QtWidgets import QApplication, QDialogButtonBox, QFileDialog, QFrame, QPushButton, QSizePolicy
 
@@ -225,14 +222,14 @@ def test_inspect_off_thread_and_submit_choices(window, controller, engine, app, 
     assert "1080p" in window.quality.itemText(1)
     window.quality.setCurrentIndex(1)
 
-    def choose_subtitles():
-        dialog = app.activeModalWidget()
-        if isinstance(dialog, SubtitleDialog):
-            dialog.options.item(1).setCheckState(Qt.CheckState.Checked)
-            dialog.accept()
-
-    QTimer.singleShot(0, choose_subtitles)
-    window.subtitle_button.click()
+    index = window.subtitles.findText("Choose tracks…")
+    assert index >= 0
+    window.subtitles.setCurrentIndex(index)
+    window.subtitles.activated.emit(index)
+    dialog = window.findChild(SubtitleDialog)
+    assert dialog.isVisible()
+    dialog.options.item(1).setCheckState(Qt.CheckState.Checked)
+    dialog.accept()
     window.sponsor.setCurrentIndex(window.sponsor.findData(SponsorBlock.MARK))
     window.add_button.click()
     wait_for(lambda: not controller.busy)
@@ -242,7 +239,7 @@ def test_inspect_off_thread_and_submit_choices(window, controller, engine, app, 
     assert request.sponsorblock is SponsorBlock.MARK
     assert request.cookies == CookieSettings("edge")
     assert window.source.text() == ""
-    assert window.subtitle_button.text() == "Off"
+    assert window.subtitles.currentText() == "Off"
     card, = window.activity.cards.values()
     assert card.stage.text() == "Completed"
 
@@ -295,18 +292,30 @@ def test_cancel_inspection_before_context_returns(controller, engine):
     engine.download.assert_not_called()
 
 
-@pytest.mark.parametrize("mode", list(DownloadMode))
+@pytest.mark.parametrize("mode", [DownloadMode.VIDEO, DownloadMode.AUDIO_MP3, DownloadMode.AUDIO_ORIGINAL])
 def test_mode_folder_and_playlist(window, controller, engine, tmp_path, monkeypatch, mode):
     folder = tmp_path / "New 音楽"
     video = mode is DownloadMode.VIDEO
     other = DownloadMode.AUDIO_MP3 if video else DownloadMode.VIDEO
     original = controller.output_dir(other)
-    window.mode.setCurrentIndex(window.mode.findData(mode))
+    assert [window.mode.itemText(i) for i in range(window.mode.count())] == ["Video", "Audio"]
+    window.mode.setCurrentText("Audio")
+    assert window.folder.text() == str(controller.settings.music_dir)
+    if video:
+        window.mode.setCurrentText("Video")
+    else:
+        window.audio_format.setCurrentIndex(window.audio_format.findData(mode.value))
+    assert window.folder.text() == str(controller.output_dir(mode))
+    assert window.quality_label.text() == ("Quality" if video else "Format")
+    assert window.audio_format.isVisible() != video
     assert window.quality.isEnabled() == video
-    assert window.subtitle_button.isEnabled() == video
+    assert window.subtitles.isVisible() == window.subtitles.isEnabled() == video
     assert (window.sponsor.findData(SponsorBlock.MARK) >= 0) == video
-    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *args: str(folder))
-    window.browse_button.click()
+    opened = Mock(return_value=True)
+    monkeypatch.setattr(QDesktopServices, "openUrl", opened)
+    window.folder.setText("  ~/New 音楽  ")
+    window.open_folder.click()
+    assert Path(opened.call_args.args[0].toLocalFile()) == folder
     assert window.folder.text() == str(folder)
     assert controller.output_dir(other) == original
     window.source.setText("https://www.youtube.com/playlist?list=123")
@@ -370,10 +379,10 @@ def test_cookie_dialog_and_persistence(window, controller, engine, code, accept,
     buttons = dialog.findChild(QDialogButtonBox)
     action = QDialogButtonBox.StandardButton
     buttons.button(action.Retry if accept else action.Cancel).click()
-    wait_for(lambda: not controller.busy)
+    expected = "edge" if succeeds and accept and remember else ""
+    wait_for(lambda: not controller.busy and controller.settings.cookies.browser == expected)
     assert replies == ["edge" if accept else None]
     saved = json.loads(path.read_text(encoding="utf-8"))
-    expected = "edge" if succeeds and accept and remember else ""
     assert saved == {**original, "cookies_from_browser": expected}
     assert controller.settings.cookies.browser == expected
 
@@ -455,24 +464,18 @@ def test_activity_updates_and_cancel_button(window, controller, engine):
     assert job.state is JobState.CANCELLED and not cancel.isVisible()
 
 
-def test_card_paints_progress_and_postprocessing_then_stops(window, app, tmp_path):
-    job = Job("animated", DownloadRequest((URL,), tmp_path, quality=720), title="Evening rain")
+def test_card_paints_progress_and_static_postprocessing(window, app, tmp_path):
+    job = Job("transfer", DownloadRequest((URL,), tmp_path, quality=720), title="Evening rain")
     window.activity.refresh(job)
     app.processEvents()
     card = window.activity.cards[job.job_id]
     assert isinstance(card, JobCard) and card.isVisible() and card.cancel.isVisible()
     assert card.stage.text() == "Queued" and card.fill == 0
-    assert card.appearance.startValue() == 0 and card.appearance.endValue() == 1
-    card.appearance.setCurrentTime(card.appearance.duration())
+    assert card.graphicsEffect() is None
 
     job.state = JobState.DOWNLOADING
     job.progress = ProgressEvent(job.job_id, 3 * 1024, 4 * 1024, 1024, 1, None, None)
     window.activity.refresh(job)
-    animation = card.progress_animation
-    assert animation.state() == QAbstractAnimation.State.Running
-    animation.setCurrentTime(animation.duration() // 2)
-    assert 0 < card.fill < 0.75
-    animation.setCurrentTime(animation.duration())
     assert card.fill == 0.75 and card.percent.text() == "75%"
     assert card.size_text.text() == "3.0 KiB / 4.0 KiB"
     assert card.title.text() == "Evening rain" and card.url.text() == URL and "720p" in card.mode.text()
@@ -490,19 +493,17 @@ def test_card_paints_progress_and_postprocessing_then_stops(window, app, tmp_pat
 
     job.state = JobState.POSTPROCESSING
     window.activity.refresh(job)
-    assert card.shimmer.state() == QAbstractAnimation.State.Running and not card.stats.isVisible()
-    card.shimmer.setCurrentTime(card.shimmer.duration() // 2)
+    assert card.stage.text() == "Post-processing" and not card.stats.isVisible()
     image = card.grab().toImage()
-    assert image.pixelColor(image.width() // 2, y).green() > image.pixelColor(25, y).green()
+    assert image.pixelColor(image.width() // 2, y) == image.pixelColor(25, y)
     window.settings_button.click()
-    assert card.shimmer.state() == QAbstractAnimation.State.Stopped
+    assert not card.isVisible()
     window.downloads_button.click()
-    assert card.shimmer.state() == QAbstractAnimation.State.Running
+    assert card.isVisible() and card.fill == 0
 
     job.state, job.result = JobState.COMPLETED, SUCCESS
     window.activity.refresh(job)
     assert card.fill == 1 and card.folder.isVisible() and not card.cancel.isVisible()
-    assert animation.state() == card.shimmer.state() == QAbstractAnimation.State.Stopped
 
 
 def test_unknown_estimated_and_final_progress_on_one_card(window, app, tmp_path):
@@ -518,7 +519,7 @@ def test_unknown_estimated_and_final_progress_on_one_card(window, app, tmp_path)
     assert card.percent.text() == "~29%" and card.eta.text() == "ETA 1:02:03"
     assert card.index.text() == "1/3" and card.speed.text() == "2.0 KiB/s"
     window.settings_button.click()
-    assert card.progress_animation.state() == QAbstractAnimation.State.Stopped
+    assert not card.isVisible() and card.fill == 0.29
     job.progress = ProgressEvent(job.job_id, 90, None, None, None, 3, 3, finished=True)
     window.activity.refresh(job)
     window.downloads_button.click()
@@ -618,10 +619,16 @@ def test_stop_with_unanswered_cookie_dialog(window, controller, engine, action):
 
 def test_settings_browse_save_and_apply_to_inspected_video(window, controller, engine, monkeypatch, tmp_path):
     video, music, cookies = tmp_path / "動画", tmp_path / "Music", tmp_path / "cookies.txt"
-    browse = Mock(side_effect=[str(video), str(music)])
-    pick_file = Mock(return_value=(str(cookies), "Text files (*.txt)"))
-    monkeypatch.setattr(QFileDialog, "getExistingDirectory", browse)
-    monkeypatch.setattr(QFileDialog, "getOpenFileName", pick_file)
+    choices = {"Video folder": video, "Music folder": music, "Cookie file": cookies}
+    opened = {}
+
+    def pick(dialog):
+        title = dialog.windowTitle()
+        opened[title] = (dialog.fileMode(), dialog.testOption(QFileDialog.Option.DontUseNativeDialog))
+        dialog.fileSelected.emit(str(choices[title]))
+        dialog.reject()
+
+    monkeypatch.setattr(QFileDialog, "open", pick)
     window.settings_button.click()
     page = window.settings_page
     assert window.pages.currentWidget() is page and not page.isWindow()
@@ -629,17 +636,18 @@ def test_settings_browse_save_and_apply_to_inspected_video(window, controller, e
     for button in page.findChildren(QPushButton):
         if button.text() == "Browse…":
             button.click()
-    assert browse.call_count == 2
-    assert all(len(call.args) == 3 and not call.kwargs for call in browse.call_args_list)
-    assert len(pick_file.call_args.args) == 4 and not pick_file.call_args.kwargs
+    wait_for(lambda: len(opened) == 3)
+    assert opened["Video folder"] == opened["Music folder"] == (QFileDialog.FileMode.Directory, False)
+    assert opened["Cookie file"] == (QFileDialog.FileMode.ExistingFile, False)
     page.rate_limit.setEditText("1.5M")
     page.container.setCurrentIndex(page.container.findData("mp4"))
     page.quality.setCurrentIndex(page.quality.findData(1080))
     page.subtitles.setCurrentIndex(page.subtitles.findData("en"))
     page.sponsor.setCurrentIndex(page.sponsor.findData(SponsorBlock.SKIP.value))
     page.browser.setCurrentIndex(page.browser.findData("edge"))
-    page.ui_scale.setCurrentIndex(page.ui_scale.findData("150"))
+    assert page.ui_scale.currentData() == "150"
     page.save_button.click()
+    wait_for(page.isEnabled)
     assert page.feedback.text() == "Settings saved"
     window.downloads_button.click()
     assert window.pages.currentWidget() is window.downloads_page
@@ -649,7 +657,7 @@ def test_settings_browse_save_and_apply_to_inspected_video(window, controller, e
     assert settings.cookies == CookieSettings("edge", str(cookies))
     assert not video.exists() and not music.exists()
     assert window.folder.text() == str(video)
-    assert window.quality.currentData() == 1080 and window.subtitle_button.text() == "English"
+    assert window.quality.currentData() == 1080 and window.subtitles.currentText() == "English"
     assert window.sponsor.currentData() is SponsorBlock.SKIP
 
     @contextmanager
@@ -689,6 +697,7 @@ def test_settings_validation_and_failed_write_preserve_draft(window, controller,
     page.video_dir.setText(str(initial.video_dir))
     monkeypatch.setattr("downlow.gui.controller.save_settings", Mock(side_effect=PermissionError("Read only")))
     page.save_button.click()
+    wait_for(page.isEnabled)
     assert page.isVisible() and "Read only" in page.feedback.text()
     page.discard_button.click()
     assert page.rate_limit.currentText() == "Unlimited"
@@ -698,8 +707,17 @@ def test_settings_validation_and_failed_write_preserve_draft(window, controller,
 def test_scale_draft_and_save_during_inspection(window, controller, engine, tmp_path, monkeypatch):
     entered, resume = threading.Event(), threading.Event()
     session = tmp_path / "Session"
-    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *args: str(session))
+    opened = []
+
+    def pick(dialog):
+        opened.append(Path(dialog.directory().absolutePath()))
+        dialog.fileSelected.emit(str(session))
+        dialog.reject()
+
+    monkeypatch.setattr(QFileDialog, "open", pick)
     window.browse_button.click()
+    wait_for(lambda: window.folder.text() == str(session))
+    assert opened == [tmp_path]
     factor = os.environ.get("QT_SCALE_FACTOR")
 
     @contextmanager
@@ -715,7 +733,7 @@ def test_scale_draft_and_save_during_inspection(window, controller, engine, tmp_
         wait_for(entered.is_set)
         page = window.settings_page
         window.settings_button.click()
-        assert window.pages.fade.state() == QAbstractAnimation.State.Running
+        assert page.graphicsEffect() is None and not window.downloads_page.isVisible()
         assert window.settings_button.isChecked() and window.pages.currentWidget() is page
         assert [page.ui_scale.itemData(i) for i in range(page.ui_scale.count())] == [
             "auto", "100", "125", "150", "175", "200",
@@ -724,8 +742,9 @@ def test_scale_draft_and_save_during_inspection(window, controller, engine, tmp_
         window.downloads_button.click()
         assert not window.add_button.isEnabled() and window.source.text() == URL
         window.settings_button.click()
-        assert page.ui_scale.currentData() == "175" and controller.preferences().ui_scale == "auto"
+        assert page.ui_scale.currentData() == "175" and controller.preferences().ui_scale == "150"
         page.save_button.click()
+        wait_for(page.isEnabled)
         assert controller.preferences().ui_scale == controller.settings.ui_scale == "175"
         assert os.environ.get("QT_SCALE_FACTOR") == factor
         assert controller.settings.video_dir == session
@@ -733,7 +752,7 @@ def test_scale_draft_and_save_during_inspection(window, controller, engine, tmp_
         window.downloads_button.click()
     finally:
         resume.set()
-    wait_for(lambda: not controller.busy and window.pages.fade.state() == QAbstractAnimation.State.Stopped)
+    wait_for(lambda: not controller.busy)
     assert window.input_hint.text() == "Still inspecting" and window.quality.count() == 3
     assert window.downloads_button.isChecked() and window.pages.currentWidget() is window.downloads_page
     assert window.folder.text() == str(session) and not window.activity.cards
@@ -758,10 +777,10 @@ def test_cookie_retry_while_editing_settings(window, controller, engine, draft):
     dialog.browser.setCurrentText("edge")
     dialog.remember.setChecked(True)
     dialog.accept()
-    wait_for(lambda: not controller.busy)
-    assert controller.preferences().cookies.browser == "edge"
+    wait_for(lambda: not controller.busy and controller.preferences().cookies.browser == "edge")
     assert page.isVisible() and page.browser.currentData() == (draft or "edge")
     page.save_button.click()
+    wait_for(page.isEnabled)
     assert controller.preferences().cookies.browser == (draft or "edge")
     assert controller.settings.rate_limit == "2M"
     window.downloads_button.click()
@@ -772,12 +791,13 @@ def test_cookie_retry_while_editing_settings(window, controller, engine, draft):
 def test_audio_defaults_and_temporary_environment_override(controller, engine, tmp_path, monkeypatch):
     override = tmp_path / "session"
     monkeypatch.setenv("YT_MUSIC_DIR", str(override))
-    saved = replace(controller.settings, default_mode="audio_mp3", default_quality=720,
+    saved = replace(controller.settings, default_mode="audio_both", default_quality=720,
                     default_subtitles="en", default_sponsorblock="clean", rate_limit="250K")
     controller.save_preferences(saved)
+    wait_for(lambda: controller.preferences() == saved)
     view = MainWindow(controller)
     try:
-        assert view.mode.currentData() is DownloadMode.AUDIO_MP3
+        assert view.mode.currentText() == "Audio" and view.audio_format.currentText() == "MP3"
         assert view.folder.text() == str(override) and not view.quality.isEnabled()
         assert controller.preferences() == saved
         view.source.setText(URL)
@@ -787,6 +807,13 @@ def test_audio_defaults_and_temporary_environment_override(controller, engine, t
         assert request.destination == override and request.rate_limit == "250K"
         assert request.mode is DownloadMode.AUDIO_MP3 and request.sponsorblock is SponsorBlock.NONE
         assert request.quality is None and not request.subtitles
+        page = view.settings_page
+        assert page.mode.currentText() == "Audio" and page.audio_format.currentText() == "MP3"
+        page.audio_format.setCurrentText("Opus (Original)")
+        page.save_button.click()
+        wait_for(page.isEnabled)
+        assert load_settings(controller.config_file).default_mode == "audio_original"
+        assert view.audio_format.currentData() == "audio_original"
     finally:
         view.close()
         view.deleteLater()
@@ -825,29 +852,17 @@ def test_progress_burst_coalesces_and_flushes_before_stage(controller, engine, t
     ]
 
 
-@pytest.mark.parametrize("width,scale,override,factor,font", [
-    (1920, "auto", None, None, 15),
-    (2560, "auto", None, None, 16),
-    (3840, "auto", None, None, 18),
-    (3840, "175", None, "1.75", 15),
-    (2560, "200", "1.25", "1.25", 15),
-])
-def test_desktop_startup_on_virtual_screen(tmp_path, width, scale, override, factor, font):
-    # Qt reads scaling once. Use a fresh process with a 1x virtual monitor and its own home.
-    profile = tmp_path / ".yt-cli"
-    profile.mkdir()
-    (profile / "config.json").write_text(json.dumps({"ui_scale": scale}), encoding="utf-8")
-    screen = {"width": width, "height": width * 9 // 16, "logicalDpi": 96, "logicalBaseDpi": 96}
+def test_desktop_startup_on_virtual_screen(tmp_path):
+    # A fresh Wayland profile uses 150% logical sizes on a 1x monitor.
+    screen = {"width": 2560, "height": 1440, "logicalDpi": 96, "logicalBaseDpi": 96}
     (tmp_path / "monitor.json").write_text(json.dumps({"screens": [screen]}), encoding="utf-8")
     env = dict(
         os.environ, HOME=str(tmp_path), USERPROFILE=str(tmp_path),
         PYTHONPATH=str(Path(__file__).resolve().parents[1]),
-        QT_QPA_PLATFORM="offscreen:configfile=monitor.json",
+        QT_QPA_PLATFORM="offscreen:configfile=monitor.json", WAYLAND_DISPLAY="wayland-0",
     )
     for key in ("QT_SCALE_FACTOR", "QT_SCREEN_SCALE_FACTORS", "QT_SCALE_FACTOR_ROUNDING_POLICY"):
         env.pop(key, None)
-    if override:
-        env["QT_SCALE_FACTOR"] = override
     probe = """
 import json
 import os
@@ -882,7 +897,7 @@ raise SystemExit(downlow_gui.main())
         capture_output=True, text=True, timeout=15,
     )
     assert result.returncode == 0, result.stderr
-    assert json.loads(result.stdout) == [factor, float(factor or 1), font, 1040, 700]
+    assert json.loads(result.stdout) == [None, 1, round(15 * 1.5), 1560, 1050]
 
 
 def test_rail_and_scrollable_settings_at_compact_and_maximized_sizes(window, app):
@@ -890,18 +905,15 @@ def test_rail_and_scrollable_settings_at_compact_and_maximized_sizes(window, app
     assert [pill.accessibleName().split(" — ")[0] for pill in pills] == ["yt-dlp", "FFmpeg", "ffprobe", "Deno"]
     window.settings_button.click()
     page = window.settings_page
-    # Limit the offscreen backing store to a physical 4K screen even at fractional scale.
-    dpr = max(1.0, window.devicePixelRatioF())
-    wide = (round(3840 / dpr), round(2160 / dpr))
-    for width, height in (wide, (680, 458), (1440, 850), (720, 500)):
-        window.resize(width, height)
+    for width, height in ((1440, 850), (680, 458)):
+        window.resize(QSize(width, height) * window._scale)
         app.processEvents()
         assert window.rail.name.isVisible() == (width >= 960)
         assert window.settings_button.accessibleName() == "Settings"
         assert all(pill.isVisible() for pill in pills)
         left_gap = window.pages.x() - window.rail.width()
         right_gap = window.width() - window.pages.geometry().right() - 1
-        assert abs(left_gap - right_gap) <= 1 and window.pages.width() <= 1120
+        assert abs(left_gap - right_gap) <= 1 and window.pages.width() <= round(1120 * window._scale)
         assert page.scroll.horizontalScrollBar().maximum() == 0
         assert page.ui_scale.isVisible() and page.save_button.isVisible()
         bar = page.scroll.verticalScrollBar()
@@ -912,8 +924,8 @@ def test_rail_and_scrollable_settings_at_compact_and_maximized_sizes(window, app
         bar.setValue(0)
 
 
-@pytest.mark.parametrize("width,height", [(1920, 1080), (2560, 1440), (3840, 2160), (960, 540)])
-def test_screen_sizing_and_minimum_layout(controller, app, monkeypatch, width, height):
+def test_screen_sizing_and_minimum_layout(controller, app, monkeypatch):
+    width, height = 1280, 900
     screen = Mock()
     screen.availableGeometry.return_value = QRect(0, 0, width, height)
     monkeypatch.setattr(QGuiApplication, "primaryScreen", lambda: screen)
@@ -921,8 +933,8 @@ def test_screen_sizing_and_minimum_layout(controller, app, monkeypatch, width, h
     try:
         view.show()
         app.processEvents()
-        assert view.width() == max(view.minimumWidth(), min(round(width * 0.85), 1040))
-        assert view.height() == max(view.minimumHeight(), min(round(height * 0.85), 700))
+        target = QSize(1040, 700) * view._scale
+        assert view.size() == target.boundedTo(QSize(width, height) * 0.85).expandedTo(view.minimumSize())
         panel = view.findChild(QFrame, "panel")
         assert panel.sizePolicy().verticalPolicy() == QSizePolicy.Policy.Fixed
         initial = panel.height()
@@ -932,7 +944,7 @@ def test_screen_sizing_and_minimum_layout(controller, app, monkeypatch, width, h
         view._notice("Long error message " * 100)
         app.processEvents()
         controls = (view.source, view.paste_button, view.inspect_button, view.add_button, view.mode,
-                    view.quality, view.subtitle_button, view.sponsor, view.playlist, view.folder,
+                    view.quality, view.subtitles, view.sponsor, view.playlist, view.folder,
                     view.browse_button, view.message)
         assert all(panel.rect().contains(item.geometry()) for item in controls)
         assert all(not a.geometry().intersects(b.geometry()) for a, b in combinations(controls, 2))

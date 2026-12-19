@@ -30,6 +30,7 @@ class MainWindow(QMainWindow):
         self._subtitles: tuple[SubtitleTrack, ...] = ()
         self._cookie_dialog: CookieDialog | None = None
         self._closing = False
+        self._automatic_folder = ""
         self.setWindowTitle("Downlow")
         self.setWindowIcon(icon("download", ACCENT))
         self._layout_key = None
@@ -205,7 +206,7 @@ class MainWindow(QMainWindow):
         self.source.feedback.connect(self.input_hint.setText)
         self.source.failed.connect(self._notice)
         self.source.submitted.connect(self._submit)
-        self.source.textChanged.connect(self._reset_inspection)
+        self.source.textChanged.connect(self._source_changed)
         self.source.returnPressed.connect(self._enqueue)
         self.inspect_button.clicked.connect(self._inspect)
         self.add_button.clicked.connect(self._enqueue)
@@ -281,13 +282,13 @@ class MainWindow(QMainWindow):
         settings = self.controller.settings
         with QSignalBlocker(self.mode):
             restore_mode(self.mode, self.audio_format, settings.default_mode)
-        self._change_mode()
+        self._change_mode(reset_folder=True)
         if self.controller.tools.ffmpeg:
             preset = self.sponsor.findData(SponsorBlock(settings.default_sponsorblock))
             self.sponsor.setCurrentIndex(max(0, preset))
 
     @Slot()
-    def _change_mode(self) -> None:
+    def _change_mode(self, *, reset_folder: bool = False) -> None:
         video = self.mode.currentData() == "video"
         self.quality_label.setText("Quality" if video else "Format")
         self.quality_label.setBuddy(self.quality if video else self.audio_format)
@@ -303,13 +304,12 @@ class MainWindow(QMainWindow):
         if previous is not None:
             self.sponsor.setCurrentIndex(max(0, self.sponsor.findData(previous)))
         self.sponsor.setEnabled(bool(self.controller.tools.ffmpeg))
-        self._show_folder()
+        # Follow mode defaults until the user chooses a specific destination.
+        current = self.folder.text().strip()
+        if reset_folder or not current or current == self._automatic_folder:
+            self._automatic_folder = str(self.controller.output_dir(selected_mode(self.mode, self.audio_format)))
+            self.folder.setText(self._automatic_folder)
         self._reset_inspection()
-
-    def _show_folder(self) -> None:
-        path = str(self.controller.output_dir(selected_mode(self.mode, self.audio_format)))
-        self.folder.setText(path)
-        self.folder.setCursorPosition(len(path))
 
     def _commit_folder(self) -> bool:
         path = self.folder.text().strip()
@@ -317,7 +317,9 @@ class MainWindow(QMainWindow):
             self._notice("Enter an output folder or choose one with Browse.")
             return False
         try:
-            self.controller.set_output_dir(selected_mode(self.mode, self.audio_format), Path(path))
+            mode = selected_mode(self.mode, self.audio_format)
+            self.controller.set_output_dir(mode, Path(path))
+            self.folder.setText(str(self.controller.output_dir(mode)))
         except (OSError, RuntimeError, ValueError) as exc:
             self._notice(str(exc))
             return False
@@ -325,7 +327,11 @@ class MainWindow(QMainWindow):
 
     @Slot()
     def _browse(self) -> None:
+        mode = self.mode.currentData()
+
         def selected(folder: str) -> None:
+            if self.mode.currentData() != mode:
+                return
             self.folder.setText(folder)
             if self._commit_folder():
                 self._notice("")
@@ -334,28 +340,36 @@ class MainWindow(QMainWindow):
 
     @Slot()
     def _open_folder(self) -> None:
-        if not self._commit_folder():
+        if self._commit_folder():
+            self._open_path(self.controller.output_dir(selected_mode(self.mode, self.audio_format)))
+
+    def _open_path(self, path: Path) -> None:
+        # Delegate to the desktop without probing a potentially slow mounted drive.
+        try:
+            if QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.absolute()))):
+                return
+        except (OSError, RuntimeError, ValueError) as exc:
+            self._notice(f"Could not open {path}: {exc}")
             return
-        path = self.controller.output_dir(selected_mode(self.mode, self.audio_format))
-        # Let the desktop handle network drives without first probing the path here.
-        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.absolute()))):
-            self._notice("Could not open the folder. Missing folders are created when a download starts.")
+        self._notice(f"Could not open {path}. Missing folders are created when a download starts.")
 
     @Slot(str, bool)
     def _open_result(self, job_id: str, open_file: bool) -> None:
-        job = self.controller.jobs[job_id]
-        if not isinstance(job.request, DownloadRequest) or job.result is None:
+        job = self.controller.jobs.get(job_id)
+        if not job or not isinstance(job.request, DownloadRequest) or job.result is None:
             return
         files = job.result.output_files
         path = job.request.destination
         if files:
             path = files[0] if open_file else files[0].parent
-        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.absolute()))):
-            self._notice(f"Could not open {path}")
+        self._open_path(path)
 
     @Slot(str)
     def _details(self, job_id: str) -> None:
-        dialog = DetailsDialog(self.controller.jobs[job_id], self)
+        job = self.controller.jobs.get(job_id)
+        if job is None:
+            return
+        dialog = DetailsDialog(job, self)
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         dialog.open()
 
@@ -364,6 +378,14 @@ class MainWindow(QMainWindow):
         if any(job.error and job.error.message == self.message.text() for job in self.controller.jobs.values()):
             self._notice("")
         self.controller.clear_finished()
+
+    @Slot()
+    def _source_changed(self) -> None:
+        # Pasting a URL must not discard options selected before entering it.
+        if self._inspecting or self._snapshot or not self.source.text():
+            self._reset_inspection()
+        else:
+            self._notice("")
 
     @Slot()
     def _reset_inspection(self) -> None:
@@ -447,12 +469,14 @@ class MainWindow(QMainWindow):
         if self._snapshot is None:
             return
         self._subtitle_options()
-        dialog = SubtitleDialog(self._snapshot.metadata.subtitles, self._subtitles, self)
+        snapshot = self._snapshot
+        dialog = SubtitleDialog(snapshot.metadata.subtitles, self._subtitles, self)
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
 
         def selected() -> None:
-            self._subtitles = dialog.selection()
-            self._subtitle_options()
+            if self._snapshot is snapshot:
+                self._subtitles = dialog.selection()
+                self._subtitle_options()
 
         dialog.accepted.connect(selected)
         dialog.open()
@@ -550,12 +574,15 @@ class MainWindow(QMainWindow):
 
     @Slot(CookiePrompt)
     def _ask_cookies(self, prompt: CookiePrompt) -> None:
+        if self._closing:
+            prompt.answer(None)
+            return
         dialog = CookieDialog(prompt.error, self)
         self._cookie_dialog = dialog
 
         def answer(code: int) -> None:
             browser = dialog.browser.currentText() if code == QDialog.DialogCode.Accepted else None
-            prompt.answer(browser, dialog.remember.isChecked())
+            prompt.answer(browser, bool(browser) and dialog.remember.isChecked())
             self._cookie_dialog = None
             dialog.deleteLater()
 
@@ -569,12 +596,13 @@ class MainWindow(QMainWindow):
             self.close()
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        self._closing = True
         self.source.invalidate()
         if self.controller.busy:
             event.ignore()
-            self._closing = True
             self.setEnabled(False)
             self.controller.cancel_all()
             self.statusBar().showMessage("Stopping downloads…")
         else:
+            self.controller.cancel_all()
             super().closeEvent(event)

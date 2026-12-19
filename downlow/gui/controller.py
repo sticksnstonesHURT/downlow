@@ -77,7 +77,7 @@ class QueueController(QObject):
     download_defaults_changed = Signal()
     preferences_saved = Signal(str)
     tools_ready = Signal()
-    _discovered = Signal(object)
+    _discovered = Signal(object, str)
     _written = Signal(object, object, str)
     notice = Signal(str)
     idle = Signal()
@@ -94,23 +94,31 @@ class QueueController(QObject):
         self.jobs: dict[str, Job] = {}
         self._pending: deque[str] = deque()
         self._worker: JobWorker | None = None
-        self._writes = QThreadPool(self)
-        self._writes.setMaxThreadCount(1)
+        self._session_dirs: dict[str, Path] = {}
+        self._pending_browser = ""
+        self._stopping = False
+        # Join our own background work at shutdown without waiting for unrelated Qt tasks.
+        self._io = QThreadPool(self)
+        self._io.setMaxThreadCount(1)
         self._written.connect(self._apply_write, Qt.ConnectionType.QueuedConnection)
         if engine is None:
             self._discovered.connect(self._set_tools, Qt.ConnectionType.QueuedConnection)
-            QThreadPool.globalInstance().start(self._discover)
+            self._io.start(self._discover)
 
     def _discover(self) -> None:
         try:
             tools = discover_tools()
-        except (OSError, RuntimeError, ValueError) as exc:
-            self.notice.emit(f"Could not locate download tools: {exc}")
-            tools = ToolSet(None)
-        self._discovered.emit(tools)
+        except Exception as exc:
+            self._discovered.emit(ToolSet(None), f"Could not locate download tools: {exc}")
+            return
+        self._discovered.emit(tools, "")
 
-    @Slot(object)
-    def _set_tools(self, tools: ToolSet) -> None:
+    @Slot(object, str)
+    def _set_tools(self, tools: ToolSet, error: str) -> None:
+        if self._stopping:
+            return
+        if error:
+            self.startup_warnings.append(error)
         self.tools = tools
         self.engine = DownloadEngine(tools)
         self.tools_ready.emit()
@@ -126,17 +134,26 @@ class QueueController(QObject):
 
     def set_output_dir(self, mode: DownloadMode, path: Path) -> None:
         """Keep separate session defaults. Already queued requests are immutable."""
-        path = path.expanduser()
-        if mode is DownloadMode.VIDEO:
-            self.settings = replace(self.settings, video_dir=path)
-        else:
-            self.settings = replace(self.settings, music_dir=path)
+        if "\x00" in str(path):
+            raise ValueError("The output folder contains a null character.")
+        if path.parts[:1] == ("~",):
+            path = Path.home().joinpath(*path.parts[1:])
+        elif path.parts and path.parts[0].startswith("~"):
+            # A named-user lookup can involve a network directory service.
+            raise ValueError("Use ~/ for your home folder or enter the full path.")
+        if path != self.output_dir(mode):
+            key = "video_dir" if mode is DownloadMode.VIDEO else "music_dir"
+            self._session_dirs[key] = path
+            self.settings = replace(self.settings, **self._session_dirs)
 
     def preferences(self) -> Settings:
         return self._preferences
 
     def save_preferences(self, settings: Settings) -> None:
-        self._writes.start(lambda: self._write(settings))
+        # A successful retry may have queued its write while the editor was open.
+        if self._pending_browser and settings.cookies.browser == self._preferences.cookies.browser:
+            settings = replace(settings, cookies=replace(settings.cookies, browser=self._pending_browser))
+        self._io.start(lambda: self._write(settings))
 
     def _write(self, change: Settings | str) -> None:
         """Serialize settings and remembered-browser writes away from the event loop."""
@@ -149,14 +166,16 @@ class QueueController(QObject):
                 )
                 save_settings(change, self.config_file)
             effective = load_settings(self.config_file, warn=self.notice.emit)
-        except (OSError, RuntimeError, ValueError) as exc:
-            self._written.emit(change, None, str(exc))
+        except Exception as exc:
+            self._written.emit(change, None, str(exc) or type(exc).__name__)
             return
         self._written.emit(change, effective, "")
 
     @Slot(object, object, str)
     def _apply_write(self, change: Settings | str, effective: Settings | None, error: str) -> None:
         if isinstance(change, str):
+            if self._pending_browser == change:
+                self._pending_browser = ""
             if effective is None:
                 self.notice.emit(f"Could not save browser preference: {error}")
                 return
@@ -173,7 +192,10 @@ class QueueController(QObject):
         if change == replace(previous, ui_scale=change.ui_scale):
             self.settings = replace(self.settings, ui_scale=change.ui_scale)
         else:
-            self.settings = effective
+            for key in tuple(self._session_dirs):
+                if getattr(change, key) != getattr(previous, key):
+                    del self._session_dirs[key]
+            self.settings = replace(effective, **self._session_dirs)
             self.download_defaults_changed.emit()
         self.preferences_saved.emit("")
 
@@ -243,27 +265,30 @@ class QueueController(QObject):
     @Slot()
     def shutdown(self) -> None:
         """Fallback for application exit after Qt stops delivering queued calls."""
+        self._stopping = True
         self.cancel_all()
         if self._worker:
             self._worker.wait()
-        self._writes.waitForDone()
+        self._io.waitForDone()
 
     @Slot(CookiePrompt)
     def _on_prompt(self, prompt: CookiePrompt) -> None:
-        if self.jobs[prompt.job_id].cancellable:
+        job = self.jobs.get(prompt.job_id)
+        if job and job.cancellable and not self._stopping:
             self.cookie_requested.emit(prompt)
         else:
             prompt.answer(None)
 
     @Slot(InspectionResult)
     def _on_inspected(self, result: InspectionResult) -> None:
-        if self.jobs[result.job_id].cancellable:
+        job = self.jobs.get(result.job_id)
+        if job and job.cancellable and not self._stopping:
             self.inspection_ready.emit(result)
 
     @Slot(object)
     def _on_event(self, event: DownloadEvent) -> None:
         job = self.jobs.get(event.job_id)
-        if job is None:
+        if job is None or job.result is not None:
             return
         if isinstance(event, CompletedEvent):
             job.result = event.result
@@ -275,13 +300,16 @@ class QueueController(QObject):
                 job.diagnostics = worker.diagnostics
             if worker and worker.remember_browser and job.state is JobState.COMPLETED:
                 browser = worker.remember_browser
-                self._writes.start(lambda: self._write(browser))
+                self._pending_browser = browser
+                self._io.start(lambda: self._write(browser))
         elif not job.cancellable:
             return
         elif isinstance(event, StartedEvent):
             inspecting = isinstance(job.request, InspectionRequest)
             job.state = JobState.INSPECTING if inspecting else JobState.DOWNLOADING
         elif isinstance(event, StageEvent):
+            if event.stage is Stage.DOWNLOADING and job.state is JobState.POSTPROCESSING:
+                job.progress = None
             job.state = _STAGES[event.stage]
         elif isinstance(event, ProgressEvent):
             job.progress = event
@@ -295,7 +323,8 @@ class QueueController(QObject):
     def _on_finished(self) -> None:
         # Qt delivers queued events from this worker in order, including completion.
         worker = self._worker
-        assert worker is not None
+        if worker is None or worker is not self.sender():
+            return
         worker.deleteLater()
         self._worker = None
         self._start_next()

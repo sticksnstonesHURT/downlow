@@ -4,7 +4,7 @@ from functools import lru_cache
 
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QColor, QFontDatabase, QIcon, QPainter, QPalette, QPen, QPixmap, QPolygon
-from PySide6.QtWidgets import QApplication, QComboBox, QLabel, QLineEdit, QPushButton, QSizePolicy, QWidget
+from PySide6.QtWidgets import QApplication, QComboBox, QLabel, QListView, QPushButton, QSizePolicy, QWidget
 
 CANVAS = "#0D1117"
 SURFACE = "#161B22"
@@ -56,9 +56,6 @@ class Button(QPushButton):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
 
-LineEdit = QLineEdit
-
-
 def label(text: str, role: str) -> QLabel:
     widget = QLabel(text)
     widget.setObjectName(role)
@@ -85,6 +82,15 @@ class ElidedLabel(QLabel):
 
 class ComboBox(QComboBox):
     """Match the field width while leaving popup placement to Qt."""
+
+    def __init__(self):
+        super().__init__()
+        # A standard list uses the styled item delegate even with menu-style popups.
+        view = QListView(self)
+        self.setView(view)
+        view.setMouseTracking(True)
+        # Move the popup highlight without committing the combo's value.
+        view.entered.connect(view.setCurrentIndex)
 
     def showPopup(self) -> None:
         popup = self.view().window()
@@ -189,17 +195,22 @@ QPushButton#nav[compact="true"] { text-align: center; padding: 0; }
 QComboBox { padding-right: %(right)dpx; }
 QComboBox QLineEdit { border: none; padding: 0; background: transparent; }
 QComboBox::drop-down { width: %(dropdown)dpx; border: none; background: transparent; }
-QComboBox QAbstractItemView, QListWidget {
+QListWidget {
     background: #21262D; color: #E6EDF3; selection-background-color: #255E36;
     selection-color: #FFFFFF; outline: none;
 }
 QListWidget::item { padding: 7px; }
 QComboBox QAbstractItemView {
-    background: #161B22; border: 1px solid #30363D; font-size: %(body)dpx;
+    background-color: #161B22; color: #C9D1D9; border: 1px solid #30363D;
+    selection-background-color: #1F3A2C; selection-color: #FFFFFF;
+    font-size: %(body)dpx; outline: 0;
 }
-QComboBox QAbstractItemView::item { padding: %(item)dpx %(padding)dpx; }
-QComboBox QAbstractItemView::item:hover { background: #303D4B; color: #FFFFFF; }
-QComboBox QAbstractItemView::item:selected { background: #255E36; color: #FFFFFF; }
+QComboBox QAbstractItemView::item {
+    background-color: #161B22; color: #C9D1D9; padding: %(item)dpx %(padding)dpx;
+}
+QComboBox QAbstractItemView::item:hover, QComboBox QAbstractItemView::item:selected {
+    background-color: #1F3A2C; color: #FFFFFF;
+}
 QLineEdit:hover, QComboBox:hover, QPushButton:hover { border-color: #586270; }
 QPushButton:pressed { background: #161B22; }
 QPushButton#primary { background: #2EA043; color: #FFFFFF; font-weight: 600; border-color: #3FB950; }

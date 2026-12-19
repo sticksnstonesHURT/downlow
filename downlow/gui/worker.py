@@ -14,6 +14,12 @@ from downlow import (
 )
 
 
+def redact_diagnostics(text: str) -> str:
+    """Keep signed URLs and cookie or authorization headers out of copied reports."""
+    text = re.sub(r"https?://\S+", "[URL]", text.strip(), flags=re.I)
+    return re.sub(r"(?i)\b(authorization|cookie|set-cookie):.*", r"\1: [redacted]", text)
+
+
 @dataclass(frozen=True, slots=True)
 class InspectionRequest:
     url: str
@@ -110,15 +116,13 @@ class JobWorker(QThread):
         with self._progress_lock:
             latest = self._pending_progress
             self._pending_progress = None
-        if latest is not None:
-            self.progress.emit(latest)
+            if latest is not None:
+                # Queue the sample before a worker-side stage flush can overtake it.
+                self.progress.emit(latest)
 
     def _forward(self, event: DownloadEvent) -> None:
         if isinstance(event, DiagnosticEvent):
-            # Keep a bounded, in-memory tail. Signed URLs and request headers
-            # should not travel into a copied error report.
-            line = re.sub(r"https?://\S+", "[URL]", event.text.strip(), flags=re.I)
-            line = re.sub(r"(?i)\b(authorization|cookie|set-cookie):.*", r"\1: [redacted]", line)
+            line = redact_diagnostics(event.text)
             if line:
                 self._diagnostics.append(line[-512:])
             return
