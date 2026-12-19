@@ -17,6 +17,7 @@ pytest.importorskip("PySide6", reason="optional desktop dependencies are not ins
 
 from PySide6.QtCore import QCoreApplication, QEvent, QMimeData, QObject, QPointF, QRect, QSize, Qt, QUrl, Slot
 from PySide6.QtGui import QDesktopServices, QDragEnterEvent, QDropEvent, QGuiApplication
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialogButtonBox, QFileDialog, QFrame, QPushButton, QSizePolicy
 
 from downlow import (
@@ -191,6 +192,27 @@ def test_errors_do_not_stall_next_job(controller, engine, tmp_path, outcome):
     assert job.state is (JobState.PARTIAL if outcome == "partial" else JobState.FAILED)
     assert job.error.message == ("Unable to launch" if outcome == "exception" else "Skipped")
     assert controller.jobs[second].state is JobState.COMPLETED
+
+
+def test_popup_consumes_click_and_returns_focus_to_combo(window, app):
+    window.folder.setFocus()
+    combo = window.mode
+    activated = []
+    combo.activated.connect(activated.append)
+    combo.showPopup()
+    app.processEvents()
+    view = combo.view()
+    viewport = view.viewport()
+    for widget in (view.window(), view, viewport):
+        assert widget.testAttribute(Qt.WidgetAttribute.WA_NoMousePropagation)
+    point = view.visualRect(combo.model().index(1, 0)).center()
+    QTest.mouseMove(viewport, point)
+    QTest.mousePress(viewport, Qt.MouseButton.LeftButton, pos=point)
+    assert view.isVisible() and combo.currentText() == "Video"
+    QTest.mouseRelease(viewport, Qt.MouseButton.LeftButton, pos=point)
+    wait_for(lambda: not view.isVisible())
+    assert activated == [1] and combo.currentText() == "Audio"
+    assert combo.hasFocus() and not window.folder.hasFocus()
 
 
 def test_inspect_off_thread_and_submit_choices(window, controller, engine, app, tmp_path):

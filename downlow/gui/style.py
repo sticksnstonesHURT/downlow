@@ -2,7 +2,7 @@
 import os
 from functools import lru_cache
 
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import QEvent, QPoint, Qt
 from PySide6.QtGui import QColor, QFontDatabase, QIcon, QPainter, QPalette, QPen, QPixmap, QPolygon
 from PySide6.QtWidgets import QApplication, QComboBox, QLabel, QListView, QPushButton, QSizePolicy, QWidget
 
@@ -89,14 +89,60 @@ class ComboBox(QComboBox):
         view = QListView(self)
         self.setView(view)
         view.setMouseTracking(True)
+        self._viewport = view.viewport()
+        self._pressed = False
+        for widget in (view, self._viewport):
+            widget.setAttribute(Qt.WidgetAttribute.WA_NoMousePropagation)
+        self._viewport.installEventFilter(self)
         # Move the popup highlight without committing the combo's value.
         view.entered.connect(view.setCurrentIndex)
 
     def showPopup(self) -> None:
         popup = self.view().window()
         if popup.windowType() == Qt.WindowType.Popup:
+            popup.setAttribute(Qt.WidgetAttribute.WA_NoMousePropagation)
             popup.setFixedWidth(self.width())
+        self._pressed = False
+        self.setFocus(Qt.FocusReason.PopupFocusReason)
         super().showPopup()
+
+    def hidePopup(self) -> None:
+        popup = self.view().window()
+        opened = popup.windowType() == Qt.WindowType.Popup and popup.isVisible()
+        if opened:
+            # Qt clears this flag on each new mouse event. Set it at dismissal.
+            popup.setAttribute(Qt.WidgetAttribute.WA_NoMouseReplay)
+        self._pressed = False
+        super().hidePopup()
+        if opened and self.isVisible() and self.isEnabled():
+            self.setFocus(Qt.FocusReason.PopupFocusReason)
+
+    def eventFilter(self, watched, event) -> bool:
+        kind = event.type()
+        if kind not in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick,
+                        QEvent.Type.MouseButtonRelease) or watched is not self._viewport:
+            return super().eventFilter(watched, event)
+        # Keep the entire click in the popup. Closing on press would expose the
+        # underlying input to the release, particularly on Wayland.
+        event.accept()
+        if event.button() != Qt.MouseButton.LeftButton:
+            return True
+        index = self.view().indexAt(event.position().toPoint())
+        flags = Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
+        selectable = index.isValid() and index.flags() & flags == flags
+        if kind != QEvent.Type.MouseButtonRelease:
+            self._pressed = selectable
+            if selectable:
+                self.view().setCurrentIndex(index)
+        elif self._pressed and selectable:
+            row = index.row()
+            self.hidePopup()
+            self.setCurrentIndex(row)
+            self.activated.emit(row)
+            self.textActivated.emit(self.currentText())
+        else:
+            self._pressed = False
+        return True
 
     def paintEvent(self, event) -> None:
         super().paintEvent(event)
