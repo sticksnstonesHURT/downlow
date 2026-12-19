@@ -307,10 +307,12 @@ def test_fetched_off_and_new_link_restore_direct_preset(window, controller, engi
     wait_for(lambda: not controller.busy)
     window.source.setText(OTHER)
     assert not window.subtitles.isEnabled() and window.subtitles.currentText() == "Default: English (Auto-generated)"
+    engine.download.return_value = replace(SUCCESS, output_files=(tmp_path / "Direct film.mp4",))
     window.add_button.click()
     wait_for(lambda: not controller.busy)
     direct = engine.download.call_args.args[0]
     assert direct.targets == (OTHER,) and direct.subtitle_preset == "en_auto" and not direct.subtitles
+    assert next(reversed(window.activity.cards.values())).title.text() == "Direct film"
 
 
 def test_inspection_failure_renders_and_reenables(window, controller, engine):
@@ -497,7 +499,7 @@ def test_activity_updates_and_cancel_button(window, controller, engine):
     def run(request, *, job_id, emit, cancel, **kwargs):
         emit(StartedEvent(job_id))
         emit(WarningEvent(job_id, "Limited resolution"))
-        emit(ProgressEvent(job_id, 125, 500, 1048576, 65, 2, 4))
+        emit(ProgressEvent(job_id, 125, 500, 1048576, 65, 2, 4, title="Concert | Live"))
         assert cancel.wait(4)
         return CANCELLED
 
@@ -507,6 +509,7 @@ def test_activity_updates_and_cancel_button(window, controller, engine):
     job = next(iter(controller.jobs.values()))
     wait_for(lambda: job.progress is not None)
     card = window.activity.cards[job.job_id]
+    assert card.title.text() == card.accessibleName() == "Concert | Live"
     assert card.message.text() == "Limited resolution"
     assert card.index.text() == "2/4"
     assert card.percent.text() == "25%"

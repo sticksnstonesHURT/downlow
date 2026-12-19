@@ -35,6 +35,7 @@ class ProgressEvent:
     playlist_count: int | None
     finished: bool = False
     estimated: bool = False
+    title: str = ""
 
 
 @dataclass(frozen=True, slots=True)

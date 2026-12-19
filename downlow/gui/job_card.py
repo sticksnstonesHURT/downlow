@@ -74,10 +74,9 @@ class JobCard(QWidget):
             fallback = f"Batch of {len(request.targets)} links"
         elif request.playlist:
             fallback = "Playlist"
-        title = " ".join(job.title.splitlines()) or fallback
-        self.title = ElidedLabel(title, "cardTitle")
-        self.title.setToolTip(title)
-        self.setAccessibleName(title)
+        self._fallback = fallback
+        self._last_title = None
+        self.title = ElidedLabel(role="cardTitle")
         info.addWidget(self.title)
         subline = QHBoxLayout()
         subline.setSpacing(8)
@@ -130,6 +129,12 @@ class JobCard(QWidget):
         self.refresh(job)
 
     def refresh(self, job: Job) -> None:
+        if self._last_title != job.title:
+            self._last_title = job.title
+            title = " ".join(job.title.splitlines()).strip() or self._fallback
+            self.title.setText(title)
+            self.title.setToolTip(title)
+            self.setAccessibleName(title)
         if job.state is not self.state:
             self._set_stage(job)
         message = job.error.message if job.error else job.warning

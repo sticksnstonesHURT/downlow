@@ -290,6 +290,13 @@ class QueueController(QObject):
         job = self.jobs.get(event.job_id)
         if job is None or job.result is not None:
             return
+        # Keep fetched titles and batch/playlist labels. Some completed downloads
+        # only report a final filename, for example when the file already exists.
+        if not job.title and isinstance(job.request, DownloadRequest) and job.request.single:
+            if isinstance(event, ProgressEvent):
+                job.title = event.title
+            elif isinstance(event, CompletedEvent) and event.result.output_files:
+                job.title = event.result.output_files[0].stem
         if isinstance(event, CompletedEvent):
             job.result = event.result
             job.state = _OUTCOMES[event.result.status]

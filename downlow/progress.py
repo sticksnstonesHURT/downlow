@@ -15,7 +15,7 @@ _FIELDS = (
 )
 PROGRESS_ARGS = (
     "--newline", "--progress",
-    "--progress-template", "download:" + _DOWNLOAD + "|".join(f"%({key})s" for key in _FIELDS),
+    "--progress-template", "download:" + _DOWNLOAD + "|".join(f"%({key})s" for key in _FIELDS) + "|%(info.title)j",
     "--progress-template", "postprocess:" + _POST + "%(progress.status)s|%(progress.postprocessor)s|%(info.filepath)j",
 )
 
@@ -50,7 +50,16 @@ def parse_line(job_id: str, line: str, stderr: bool) -> DownloadEvent | None:
         return None
     if not record.startswith(_DOWNLOAD):
         return None
-    fields = record.removeprefix(_DOWNLOAD).split("|")
+    # Keep the optional JSON title intact even if the video name contains pipes.
+    fields = record.removeprefix(_DOWNLOAD).split("|", len(_FIELDS))
+    title = ""
+    if len(fields) > len(_FIELDS):
+        try:
+            value = json.loads(fields.pop())
+        except (ValueError, RecursionError):
+            value = None
+        if isinstance(value, str):
+            title = value.strip()
     if len(fields) != len(_FIELDS) or fields[0] not in ("downloading", "finished"):
         return None
     status, done, exact, estimate, speed, eta, index, count = fields
@@ -61,5 +70,5 @@ def parse_line(job_id: str, line: str, stderr: bool) -> DownloadEvent | None:
         total = int(approx)
     return ProgressEvent(
         job_id, _integer(done), total, _number(speed), _number(eta),
-        _integer(index), _integer(count), status == "finished", estimated,
+        _integer(index), _integer(count), status == "finished", estimated, title,
     )
