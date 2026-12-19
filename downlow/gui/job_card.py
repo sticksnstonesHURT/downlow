@@ -6,13 +6,14 @@ from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 from downlow import DownloadMode, DownloadRequest
 
 from .controller import Job, JobState
-from .style import AMBER, BORDER, DANGER, MUTED, SURFACE, Button, ElidedLabel, icon, label
+from .icons import MUTED, glyph
+from .style import AMBER, BORDER, DANGER, SURFACE, Button, ElidedLabel, label
 
 MODES = {
     DownloadMode.VIDEO: "Video",
     DownloadMode.AUDIO_MP3: "Audio MP3",
     DownloadMode.AUDIO_ORIGINAL: "Audio Original",
-    DownloadMode.AUDIO_BOTH: "Audio Both",
+    DownloadMode.AUDIO_BOTH: "Audio",
 }
 
 # Text, badge background, card outline.
@@ -61,10 +62,7 @@ class JobCard(QWidget):
         row.setSpacing(10)
         layout.addLayout(row)
         symbol = "video" if request.mode is DownloadMode.VIDEO else "audio"
-        self.media = label("", "media")
-        self.media.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.media.setFixedSize(40, 40)
-        self.media.setPixmap(icon(symbol, "#B6C6D6").pixmap(22, 22))
+        self.media = glyph(symbol, "#B6C6D6", 22, "media", box=40)
         row.addWidget(self.media)
         info = QVBoxLayout()
         info.setSpacing(5)
@@ -94,9 +92,9 @@ class JobCard(QWidget):
 
         self.stage = label("", "state")
         row.addWidget(self.stage, alignment=Qt.AlignmentFlag.AlignVCenter)
-        self.cancel = Button("Cancel", role="cancel")
+        self.cancel = Button("Cancel", "cancel", role="cancel")
         self.retry = Button("Retry", "retry", role="action")
-        self.details = Button("Details", role="action")
+        self.details = Button("Details", "details", role="action")
         self.open_file = Button("", "arrow", role="action")
         self.open_file.setAccessibleName("Open file")
         self.open_file.setToolTip("Open file")

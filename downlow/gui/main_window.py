@@ -4,7 +4,7 @@ from pathlib import Path
 from PySide6.QtCore import QLocale, QSignalBlocker, QSize, Qt, QUrl, Slot
 from PySide6.QtGui import QCloseEvent, QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (
-    QCheckBox, QDialog, QFrame, QGridLayout, QHBoxLayout,
+    QDialog, QFrame, QGridLayout, QHBoxLayout,
     QLineEdit, QMainWindow, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
 )
 
@@ -13,12 +13,13 @@ from downlow import DownloadMode, DownloadRequest, SponsorBlock, SubtitleTrack
 from .activity import Activity
 from .controller import Job, JobState, QueueController
 from .dialogs import CookieDialog, DetailsDialog, choose_path
+from .icons import add_clear_action, glyph, icon
 from .navigation import Rail
 from .settings_page import (
     QUALITIES, SPONSORS, SUBTITLE_LABELS, SettingsPage, mode_choices, restore_mode, selected_mode,
 )
 from .source import SourceInput
-from .style import ACCENT, AMBER, Button, ComboBox, ElidedLabel, apply_theme, icon, label
+from .style import ACCENT, AMBER, Button, CheckBox, ComboBox, ElidedLabel, apply_theme, label
 from .worker import CookiePrompt, InspectionRequest, InspectionResult
 
 
@@ -41,7 +42,7 @@ class MainWindow(QMainWindow):
         self._closing = False
         self._automatic_folder = ""
         self.setWindowTitle("Downlow")
-        self.setWindowIcon(icon("download", ACCENT))
+        self.setWindowIcon(icon("logo"))
         self._layout_key = None
         self._scale = apply_theme(self, ui_scale=self.controller.settings.ui_scale)
         self.setMinimumSize(QSize(680, 458) * self._scale)
@@ -151,7 +152,7 @@ class MainWindow(QMainWindow):
         self.source = SourceInput()
         self.source.setObjectName("source")
         self.source.setAccessibleName("URL or links file")
-        self.source.setClearButtonEnabled(True)
+        add_clear_action(self.source)
         self.source.addAction(icon("link"), QLineEdit.ActionPosition.LeadingPosition)
         self.paste_button = Button("Paste", "paste")
         self.fetch_button = Button("Fetch", "fetch")
@@ -178,7 +179,7 @@ class MainWindow(QMainWindow):
         self.subtitles.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.subtitles.currentTextChanged.connect(self.subtitles.setToolTip)
         self.sponsor = ComboBox()
-        self.playlist = QCheckBox("Playlist")
+        self.playlist = CheckBox("Playlist")
         self.playlist.setToolTip("Download the whole playlist for a single link.")
         for column, (name, field) in enumerate([
             ("Mode", self.mode), ("Quality", self.quality), ("SponsorBlock", self.sponsor),
@@ -207,7 +208,7 @@ class MainWindow(QMainWindow):
         self.folder.setPlaceholderText("Output folder")
         self.folder.setToolTip("Folder changes apply to this session.")
         self.folder.addAction(icon("folder"), QLineEdit.ActionPosition.LeadingPosition)
-        self.browse_button = Button("Browse…", role="action")
+        self.browse_button = Button("Browse…", "folder", role="action")
         self.browse_button.setToolTip("Change the output folder for this session.")
         folder.addWidget(self.folder, 1)
         folder.addWidget(self.browse_button)
@@ -261,9 +262,7 @@ class MainWindow(QMainWindow):
             row = QHBoxLayout(pill)
             row.setContentsMargins(self._px(8), self._px(2), self._px(9), self._px(2))
             row.setSpacing(self._px(4))
-            indicator = label("", "indicator")
-            indicator.setPixmap(icon("check" if path else "missing", ACCENT if path else AMBER).pixmap(14, 14))
-            row.addWidget(indicator)
+            row.addWidget(glyph("check" if path else "missing", ACCENT if path else AMBER, 14, "indicator"))
             row.addWidget(label(name, "toolName"))
             bar.addPermanentWidget(pill)
 

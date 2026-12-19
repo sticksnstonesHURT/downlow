@@ -1,49 +1,21 @@
-"""Shared colors, scalable icons and control styling for the desktop client."""
+"""Shared colors, popup handling and control styling for the desktop client."""
 import os
-from functools import lru_cache
 
-from PySide6.QtCore import QModelIndex, QPoint, Qt, Slot
-from PySide6.QtGui import QColor, QFontDatabase, QIcon, QPainter, QPalette, QPen, QPixmap, QPolygon
-from PySide6.QtWidgets import QApplication, QComboBox, QLabel, QListView, QPushButton, QSizePolicy, QWidget
+from PySide6.QtCore import QEvent, QObject, QPoint, QRect, Qt, QTimer
+from PySide6.QtGui import QColor, QCursor, QFontDatabase, QPainter, QPalette, QScreen
+from PySide6.QtWidgets import (
+    QApplication, QCheckBox, QComboBox, QLabel, QListView, QPushButton, QSizePolicy, QStyle,
+    QStyleOptionButton, QWidget,
+)
+
+from .icons import MUTED, icon, icon_size
 
 CANVAS = "#0D1117"
 SURFACE = "#161B22"
 BORDER = "#30363D"
 ACCENT = "#3FB950"
-MUTED = "#9DA7B3"
 DANGER = "#FF7B80"
 AMBER = "#E3B341"
-
-_PATHS = {
-    "download": "M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4",
-    "folder": "M2 19V5a1 1 0 0 1 1-1h6l2 3h10a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1ZM2 10h20",
-    "link": "M10 14l4-4M8 11l-3 3a4 4 0 0 0 5.7 5.7l3-3M16 13l3-3a4 4 0 0 0-5.7-5.7l-3 3",
-    "paste": "M9 5H6a2 2 0 0 0-2 2v13a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1V7a2 2 0 0 0-2-2h-3M9 3h6v4H9zM9 12h6m-6 4h4",
-    "fetch": "M17 10a7 7 0 1 0-14 0 7 7 0 1 0 14 0ZM15 15l6 6",
-    "plus": "M12 5v14M5 12h14",
-    "check": "M5 12l4 4L19 6",
-    "missing": "M12 5v9m0 4v1",
-    "queue": "M3 6h12M3 12h8m-8 6h8M18 10v10m-4-4 4 4 4-4",
-    "settings": "M4 6h4m4 0h8M4 12h9m4 0h3M4 18h4m4 0h8M8 6a2 2 0 1 0 4 0 2 2 0 1 0-4 0M13 12a2 2 0 1 0 4 0 2 2 0 1 0-4 0M8 18a2 2 0 1 0 4 0 2 2 0 1 0-4 0",
-    "video": "M3 6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2ZM10 9l5 3-5 3z",
-    "audio": "M9 17V5l12-2v12M9 8l12-2M9 17a3.5 3 0 1 1-7 0 3.5 3 0 1 1 7 0M21 15a3.5 3 0 1 1-7 0 3.5 3 0 1 1 7 0",
-    "retry": "M3 11a9 9 0 1 1 2 7M3 4v7h7",
-    "clear": "M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7",
-    "display": "M2 4h20v13H2zM12 17v4m-5 0h10",
-    "lock": "M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3m-4 4v3",
-    "stop": "M5 5h14v14H5z",
-    "arrow": "M5 19 19 5M6 5h13v13",
-}
-
-
-@lru_cache(maxsize=64)
-def icon(name: str, color: str = MUTED) -> QIcon:
-    svg = f"""<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 24 24">
-    <path d="{_PATHS[name]}" fill="none" stroke="{color}" stroke-width="2"
-          stroke-linecap="round" stroke-linejoin="round"/></svg>"""
-    image = QPixmap()
-    image.loadFromData(svg.encode(), "SVG")
-    return QIcon(image)
 
 
 class Button(QPushButton):
@@ -53,7 +25,19 @@ class Button(QPushButton):
             self.setObjectName(role)
         if symbol:
             self.setIcon(icon(symbol, color))
+            self.setIconSize(icon_size(16))
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+
+class CheckBox(QCheckBox):
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        if self.isChecked():
+            option = QStyleOptionButton()
+            self.initStyleOption(option)
+            rect = self.style().subElementRect(QStyle.SubElement.SE_CheckBoxIndicator, option, self)
+            with QPainter(self) as painter:
+                icon("check", "#FFFFFF").paint(painter, rect.adjusted(1, 1, -1, -1))
 
 
 def label(text: str, role: str) -> QLabel:
@@ -80,74 +64,167 @@ class ElidedLabel(QLabel):
             painter.drawText(area, self.alignment(), text)
 
 
+_MOUSE_BUTTONS = (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick, QEvent.Type.MouseButtonRelease)
+
+
+class _PopupGuard(QObject):
+    """Catch compositor replays, even if a dialog's popup covered the main window."""
+
+    def __init__(self, combo: QComboBox):
+        super().__init__(combo)
+        self._rect = QRect()
+        self._expiry = QTimer(self)
+        self._expiry.setSingleShot(True)
+        self._expiry.timeout.connect(self.clear)
+
+    def arm(self, popup: QWidget) -> None:
+        self._rect = QRect(popup.mapToGlobal(QPoint()), popup.size())
+        QApplication.instance().installEventFilter(self)
+        self._expiry.start(150)
+
+    def clear(self) -> None:
+        if not self._rect.isNull():
+            QApplication.instance().removeEventFilter(self)
+            self._expiry.stop()
+            self._rect = QRect()
+
+    def eventFilter(self, watched, event) -> bool:
+        kind = event.type()
+        if kind in _MOUSE_BUTTONS:
+            point = event.globalPosition().toPoint()
+        elif kind == QEvent.Type.FocusIn and event.reason() == Qt.FocusReason.MouseFocusReason:
+            # Qt can assign mouse focus before dispatching the widget's press.
+            point = QCursor.pos()
+        else:
+            return False
+        if not self._rect.contains(point) or QApplication.activePopupWidget() is not None:
+            return False
+        combo = self.parent()
+        if not combo.isVisible() or not combo.isEnabled():
+            return False
+        if watched is combo or (isinstance(watched, QWidget) and combo.isAncestorOf(watched)):
+            return False
+        event.accept()
+        combo.setFocus(Qt.FocusReason.PopupFocusReason)
+        return True
+
+
 class ComboBox(QComboBox):
-    """Match the field width while leaving popup placement to Qt."""
+    """Keep the popup mapped until its viewport has consumed the full gesture."""
 
     def __init__(self):
         super().__init__()
-        # A standard list uses the styled item delegate even with menu-style popups.
         view = QListView(self)
+        self._viewport = view.viewport()
         self.setView(view)
         view.setMouseTracking(True)
-        for widget in (view, view.viewport()):
+        for widget in (view, self._viewport):
             widget.setAttribute(Qt.WidgetAttribute.WA_NoMousePropagation)
         view.entered.connect(view.setCurrentIndex)
-        # Let Qt handle releases, including a drag that started on the combo.
-        # During Qt's opening guard a quick click can reach the list instead.
-        view.clicked.connect(self._list_clicked)
+        self._guard = _PopupGuard(self)
+        self._pressed_row = -1
+        self._opening_point: QPoint | None = None
+        self._closing = False
 
     def showPopup(self) -> None:
+        self._guard.clear()
+        self._pressed_row = -1
+        self._opening_point = None
+        self._closing = False
         popup = self.view().window()
         if popup.windowType() == Qt.WindowType.Popup:
             popup.setAttribute(Qt.WidgetAttribute.WA_NoMousePropagation)
             popup.setFixedWidth(self.width())
         self.setFocus(Qt.FocusReason.PopupFocusReason)
         super().showPopup()
+        # Run before Qt's own combo container, including after a style change.
+        self._viewport.installEventFilter(self)
+
+    def mousePressEvent(self, event) -> None:
+        super().mousePressEvent(event)
+        if event.button() == Qt.MouseButton.LeftButton and self.view().isVisible():
+            self._opening_point = event.globalPosition().toPoint()
+
+    def mouseReleaseEvent(self, event) -> None:
+        self._opening_point = None
+        super().mouseReleaseEvent(event)
+
+    def eventFilter(self, watched, event) -> bool:
+        if event.type() not in _MOUSE_BUTTONS or watched is not self._viewport:
+            return super().eventFilter(watched, event)
+
+        event.accept()
+        if event.button() != Qt.MouseButton.LeftButton or self._closing:
+            return True
+        index = self.view().indexAt(event.position().toPoint())
+        flags = Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
+        selectable = index.isValid() and index.flags() & flags == flags
+        if event.type() != QEvent.Type.MouseButtonRelease:
+            self._opening_point = None
+            self._pressed_row = index.row() if selectable else -1
+            if selectable:
+                self.view().setCurrentIndex(index)
+            return True
+
+        # A drag from the combo into the list is valid. The release from just
+        # opening the popup over the pointer must leave it open.
+        start, self._opening_point = self._opening_point, None
+        pressed, self._pressed_row = self._pressed_row, -1
+        dragged = start is not None and (
+            event.globalPosition().toPoint() - start
+        ).manhattanLength() >= QApplication.startDragDistance()
+        if not selectable or (pressed < 0 and not dragged):
+            return True
+
+        self._closing = True
+        row = index.row()
+        if row != self.currentIndex():
+            self.setCurrentIndex(row)
+        elif self.isEditable():
+            self.setEditText(self.itemText(row))
+        self.activated.emit(row)
+        self.textActivated.emit(self.currentText())
+        QTimer.singleShot(0, self, self.hidePopup)
+        return True
 
     def hidePopup(self) -> None:
         popup = self.view().window()
         opened = popup.windowType() == Qt.WindowType.Popup and popup.isVisible()
         if opened:
-            # Qt clears this flag on each new mouse event. Set it at dismissal.
             popup.setAttribute(Qt.WidgetAttribute.WA_NoMouseReplay)
+            if self._closing:
+                self._guard.arm(popup)
+        self._closing = False
         super().hidePopup()
-        if opened and popup.isVisible():
-            popup.hide()
         if opened and self.isVisible() and self.isEnabled():
             self.setFocus(Qt.FocusReason.PopupFocusReason)
 
-    @Slot(QModelIndex)
-    def _list_clicked(self, index: QModelIndex) -> None:
-        flags = Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
-        if not self.view().isVisible() or not index.isValid() or index.flags() & flags != flags:
-            return
-        row = index.row()
-        self.hidePopup()
-        self.setCurrentIndex(row)
-        self.activated.emit(row)
-        self.textActivated.emit(self.currentText())
-
     def paintEvent(self, event) -> None:
         super().paintEvent(event)
+        size = icon_size(16).width()
         with QPainter(self) as painter:
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-            painter.setPen(QPen(QColor(MUTED if self.isEnabled() else "#586371"), 1.6))
-            scale = self.height() / 40
-            painter.translate(self.width() - 17 * scale, self.height() / 2)
-            painter.scale(scale, scale)
-            painter.drawPolyline(QPolygon([QPoint(-4, -2), QPoint(0, 2), QPoint(4, -2)]))
+            arrow = icon("chevron", MUTED if self.isEnabled() else "#77828F")
+            arrow.paint(painter, self.width() - round(1.6 * size), (self.height() - size) // 2, size, size)
+
+
+def _logical_scale(ui_scale: str, screen: QScreen | None) -> float:
+    if "QT_SCALE_FACTOR" in os.environ:
+        return 1.0
+    if ui_scale != "auto":
+        target = int(ui_scale) / 100
+        if screen and QApplication.platformName() == "windows":
+            # The OS already scales logical pixels. Only add the remaining zoom.
+            return max(1.0, target / screen.devicePixelRatio())
+        return target
+    if screen and screen.devicePixelRatio() <= 1.05:
+        width = screen.geometry().width()
+        return 1.2 if width >= 3200 else 16 / 15 if width >= 2400 else 1.0
+    return 1.0
 
 
 def apply_theme(window: QWidget, *, ui_scale: str) -> float:
     """Apply the preference exactly once, through Qt or through logical widget sizes."""
-    screen = window.screen()
-    scale = 1.0
-    if "QT_SCALE_FACTOR" not in os.environ:
-        if ui_scale != "auto":
-            scale = int(ui_scale) / 100
-        elif screen and screen.devicePixelRatio() <= 1.05:
-            width = screen.geometry().width()
-            scale = 1.2 if width >= 3200 else 16 / 15 if width >= 2400 else 1.0
+    scale = _logical_scale(ui_scale, window.screen())
     font = QApplication.font()
     font.setPixelSize(round(15 * scale))
     QApplication.setFont(font)
@@ -186,7 +263,6 @@ QFrame#panel, QFrame#group {
 QFrame#empty { background: #10151C; border: 1px dashed #30363D; border-radius: 12px; }
 QLabel { background: transparent; }
 QLabel#brand { font-size: %(brand)dpx; font-weight: 700; color: #F0F6FC; }
-QLabel#logo { background: #2EA043; border-radius: 9px; }
 QLabel#title { font-size: %(title)dpx; color: #F0F6FC; font-weight: 650; }
 QLabel#heading { font-size: %(heading)dpx; font-weight: 600; }
 QLabel#section { font-weight: 600; }
@@ -227,6 +303,7 @@ QComboBox#subtitles { min-height: %(subtitle_height)dpx; padding: 0 %(subtitle_p
 QComboBox#subtitles:disabled { color: #AAB4BF; }
 QComboBox QLineEdit { border: none; padding: 0; background: transparent; }
 QComboBox::drop-down { width: %(dropdown)dpx; border: none; background: transparent; }
+QComboBox::down-arrow { image: none; width: 0; height: 0; }
 QComboBox QAbstractItemView {
     background-color: #161B22; color: #C9D1D9; border: 1px solid #30363D;
     selection-background-color: #1F3A2C; selection-color: #FFFFFF;
@@ -238,9 +315,10 @@ QComboBox QAbstractItemView::item {
 QComboBox#subtitles QAbstractItemView::item {
     padding: %(subtitle_item)dpx %(subtitle_padding)dpx;
 }
-QComboBox QAbstractItemView::item:hover, QComboBox QAbstractItemView::item:selected {
+QComboBox QAbstractItemView::item:enabled:hover, QComboBox QAbstractItemView::item:enabled:selected {
     background-color: #1F3A2C; color: #FFFFFF;
 }
+QComboBox QAbstractItemView::item:disabled { color: #77828F; background-color: #161B22; }
 QLineEdit:hover, QComboBox:hover, QPushButton:hover { border-color: #586270; }
 QPushButton:pressed { background: #161B22; }
 QPushButton#primary { background: #2EA043; color: #FFFFFF; font-weight: 600; border-color: #3FB950; }
@@ -265,6 +343,7 @@ QCheckBox::indicator:unchecked {
     background: #0D1117; border: 1px solid #667381; border-radius: 4px;
 }
 QCheckBox::indicator:unchecked:hover { border-color: #3FB950; }
+QCheckBox::indicator:checked { background: #238636; border: 1px solid #3FB950; border-radius: 4px; }
 QScrollArea, QScrollArea > QWidget > QWidget { border: none; background: transparent; }
 QScrollBar:vertical { width: 8px; margin: 0; background: transparent; }
 QScrollBar::handle:vertical { min-height: 22px; background: #39434E; border-radius: 4px; }

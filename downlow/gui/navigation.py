@@ -1,8 +1,9 @@
 """Responsive navigation rail."""
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QSize
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QVBoxLayout
 
-from .style import ACCENT, MUTED, Button, icon, label
+from .icons import MUTED, glyph, icon
+from .style import ACCENT, Button, label
 
 
 class Rail(QFrame):
@@ -15,10 +16,7 @@ class Rail(QFrame):
         layout.setSpacing(6)
         brand = QHBoxLayout()
         brand.setSpacing(9)
-        logo = label("", "logo")
-        logo.setFixedSize(QSize(33, 33) * scale)
-        logo.setPixmap(icon("download", "#FFFFFF").pixmap(QSize(22, 22) * scale))
-        logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        logo = glyph("logo", "#FFFFFF", 33, "logo")
         self.name = label("Downlow", "brand")
         brand.addWidget(logo)
         brand.addWidget(self.name)

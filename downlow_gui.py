@@ -28,16 +28,23 @@ def main() -> int:
         return 1
 
     from downlow.gui.controller import QueueController, read_profile
+    from downlow.gui.icons import icon
     from downlow.gui.main_window import MainWindow
 
     profile = read_profile()
-    # Wayland/WSLg needs native popup coordinates. Leave scaling to apply_theme there.
-    wayland = "WAYLAND_DISPLAY" in os.environ or "WSL_DISTRO_NAME" in os.environ or os.path.exists("/mnt/wslg")
-    if not wayland:
+    # Keep native coordinates on Wayland and native per-monitor DPI on Windows.
+    # apply_theme can account for the OS scale once a screen is available.
+    if sys.platform != "win32" and not (
+        "WAYLAND_DISPLAY" in os.environ or "WSL_DISTRO_NAME" in os.environ
+        or os.environ.get("XDG_SESSION_TYPE") == "wayland"
+        or os.environ.get("QT_QPA_PLATFORM", "").startswith("wayland")
+        or os.path.exists("/mnt/wslg")
+    ):
         _apply_ui_scale(profile[0].ui_scale)
     QGuiApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication(sys.argv)
     app.setApplicationName("Downlow")
+    app.setWindowIcon(icon("logo"))
     app.setStyle("Fusion")
     window = MainWindow(QueueController(profile=profile))
     window.show()

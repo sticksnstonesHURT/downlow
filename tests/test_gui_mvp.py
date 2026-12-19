@@ -16,9 +16,11 @@ import pytest
 pytest.importorskip("PySide6", reason="optional desktop dependencies are not installed")
 
 from PySide6.QtCore import QCoreApplication, QEvent, QMimeData, QObject, QPointF, QRect, QSize, Qt, QUrl, Slot
-from PySide6.QtGui import QDesktopServices, QDragEnterEvent, QDropEvent, QGuiApplication
+from PySide6.QtGui import QDesktopServices, QDragEnterEvent, QDropEvent, QGuiApplication, QIcon
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QDialogButtonBox, QFileDialog, QFrame, QPushButton, QSizePolicy
+from PySide6.QtWidgets import (
+    QApplication, QComboBox, QDialogButtonBox, QFileDialog, QFrame, QPushButton, QSizePolicy,
+)
 
 from downlow import (
     Cancelled, CompletedEvent, CookieSettings, DiagnosticEvent, DownloadEngine,
@@ -28,8 +30,10 @@ from downlow import (
 )
 from downlow.gui.controller import Job, JobState, QueueController
 from downlow.gui.dialogs import CookieDialog, DetailsDialog
+from downlow.gui.icons import _PATHS, icon
 from downlow.gui.job_card import JobCard
 from downlow.gui.main_window import MainWindow
+from downlow.gui.style import ComboBox, _logical_scale
 from downlow.gui.worker import JobWorker
 from downlow.metadata import MetadataError
 from downlow.models import Resolution
@@ -196,6 +200,8 @@ def test_errors_do_not_stall_next_job(controller, engine, tmp_path, outcome):
 
 
 def test_popup_consumes_click_and_returns_focus_to_combo(window, app):
+    assert all(isinstance(box, ComboBox) for box in window.findChildren(QComboBox))
+    assert not window.windowIcon().isNull()
     window.folder.setFocus()
     combo = window.mode
     activated = []
@@ -224,6 +230,60 @@ def test_popup_consumes_click_and_returns_focus_to_combo(window, app):
     QTest.mouseRelease(viewport, Qt.MouseButton.LeftButton, pos=point)
     wait_for(lambda: not view.window().isVisible())
     assert activated == [1, 0] and combo.hasFocus()
+
+
+def test_popup_selection_and_reselection_over_editable_path(window, app):
+    combo, field = window.quality, window.folder
+    view = combo.view()
+    popup, viewport = view.window(), view.viewport()
+    received, activations = [], []
+
+    class Recorder(QObject):
+        def eventFilter(self, watched, event):
+            if event.type() in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease,
+                                QEvent.Type.MouseButtonDblClick, QEvent.Type.FocusIn):
+                received.append(event.type())
+            return False
+
+    recorder = Recorder(field)
+    field.installEventFilter(recorder)
+    combo.activated.connect(lambda row: activations.append((row, popup.isVisible())))
+    for before in ("Best", "2160p"):
+        combo.showPopup()
+        wait_for(view.isVisible)
+        point = view.visualRect(combo.model().index(1, 0)).center()
+        # Position the real popup over the real editor even on a small virtual screen.
+        offset = field.mapToGlobal(field.rect().center()) - viewport.mapToGlobal(point)
+        popup.move(popup.pos() + offset)
+        app.processEvents()
+        under = field.mapFromGlobal(viewport.mapToGlobal(point))
+        assert field.rect().contains(under) and viewport.rect().contains(point)
+        QTest.mouseMove(viewport, point)
+        QTest.mousePress(viewport, Qt.MouseButton.LeftButton, pos=point)
+        app.processEvents()
+        assert popup.isVisible() and combo.currentText() == before
+        QTest.mouseRelease(viewport, Qt.MouseButton.LeftButton, pos=point)
+        wait_for(lambda: not popup.isVisible())
+        assert combo.currentText() == "2160p" and combo.hasFocus()
+        # Offscreen has no Wayland compositor. Reproduce its replay explicitly.
+        QTest.mouseClick(field, Qt.MouseButton.LeftButton, pos=under)
+        QTest.mouseDClick(field, Qt.MouseButton.LeftButton, pos=under)
+        QTest.mouseRelease(field, Qt.MouseButton.LeftButton, pos=under)
+        assert received == [] and not field.hasFocus() and combo.hasFocus()
+    assert activations == [(1, True), (1, True)]
+    QTest.qWait(180)
+    QTest.mouseClick(field, Qt.MouseButton.LeftButton, pos=under)
+    assert field.hasFocus() and QEvent.Type.MouseButtonPress in received
+
+
+def test_builtin_icons_have_visible_pixels_without_a_theme(app, monkeypatch):
+    monkeypatch.setattr(QIcon, "fromTheme", lambda *args: pytest.fail("Unexpected theme lookup"))
+    for name in (*_PATHS, "logo"):
+        pixmap = icon(name, "#FFFFFF").pixmap(QSize(20, 20), 1.5)
+        assert not pixmap.isNull(), name
+        image = pixmap.toImage()
+        assert any(image.pixelColor(x, y).alpha() for x in range(image.width())
+                   for y in range(image.height())), name
 
 
 def test_fetch_off_thread_and_submit_choices(window, controller, engine, app, tmp_path):
@@ -447,6 +507,7 @@ def test_cookie_dialog_and_persistence(window, controller, engine, code, accept,
     wait_for(lambda: window.findChild(CookieDialog) is not None)
     dialog = window.findChild(CookieDialog)
     assert dialog.isVisible() and dialog.thread() == window.thread()
+    assert isinstance(dialog.browser, ComboBox)
     assert not dialog.remember.isChecked()
     dialog.browser.setCurrentText("edge")
     dialog.remember.setChecked(remember)
@@ -890,6 +951,7 @@ def test_audio_defaults_and_temporary_environment_override(controller, engine, t
         assert request.quality is None and not request.subtitles and request.subtitle_preset == "off"
         page = view.settings_page
         assert page.mode.currentText() == "Audio" and page.audio_format.currentText() == "MP3"
+        assert not page.sponsor.model().item(page.sponsor.findData(SponsorBlock.MARK.value)).isEnabled()
         page.audio_format.setCurrentText("Opus (Original)")
         page.save_button.click()
         wait_for(page.isEnabled)
@@ -931,6 +993,14 @@ def test_progress_burst_coalesces_and_flushes_before_stage(controller, engine, t
     assert updates[-3:] == [
         (JobState.DOWNLOADING, 5500), (JobState.POSTPROCESSING, 5500), (JobState.COMPLETED, 5500),
     ]
+
+
+def test_windows_zoom_accounts_for_native_dpi(app, monkeypatch):
+    monkeypatch.delenv("QT_SCALE_FACTOR", raising=False)
+    monkeypatch.setattr(QApplication, "platformName", lambda: "windows")
+    screen = Mock()
+    screen.devicePixelRatio.return_value = 1.25
+    assert _logical_scale("150", screen) * screen.devicePixelRatio() == pytest.approx(1.5)
 
 
 def test_desktop_startup_on_virtual_screen(tmp_path):

@@ -6,7 +6,7 @@ from pathlib import Path
 from PySide6.QtCore import QSize, Qt, QThreadPool, QTimer
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
-    QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QLabel, QLineEdit,
+    QDialog, QDialogButtonBox, QFileDialog, QLabel, QLineEdit,
     QPlainTextEdit, QVBoxLayout, QWidget,
 )
 
@@ -14,7 +14,8 @@ from downlow import DownloadError, ErrorCode
 from downlow.config import VALID_BROWSERS
 
 from .controller import Job
-from .style import ComboBox
+from .icons import icon, icon_size
+from .style import CheckBox, ComboBox
 from .worker import redact_diagnostics
 
 
@@ -90,6 +91,9 @@ class DetailsDialog(QDialog):
         layout.addWidget(self.report)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         copy = buttons.addButton("Copy", QDialogButtonBox.ButtonRole.ActionRole)
+        for button, symbol in ((copy, "copy"), (buttons.button(QDialogButtonBox.StandardButton.Close), "cancel")):
+            button.setIcon(icon(symbol))
+            button.setIconSize(icon_size(16))
         copy.clicked.connect(lambda: QGuiApplication.clipboard().setText(self.report.toPlainText()))
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
@@ -119,10 +123,16 @@ class CookieDialog(QDialog):
             hint.setObjectName("hint")
             hint.setWordWrap(True)
             layout.addWidget(hint)
-        self.remember = QCheckBox("Remember this browser after success")
+        self.remember = CheckBox("Remember this browser after success")
         layout.addWidget(self.remember)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel | QDialogButtonBox.StandardButton.Retry)
-        buttons.button(QDialogButtonBox.StandardButton.Retry).setObjectName("primary")
+        retry = buttons.button(QDialogButtonBox.StandardButton.Retry)
+        retry.setObjectName("primary")
+        retry.setIcon(icon("retry", "#FFFFFF"))
+        retry.setIconSize(icon_size(16))
+        cancel = buttons.button(QDialogButtonBox.StandardButton.Cancel)
+        cancel.setIcon(icon("cancel"))
+        cancel.setIconSize(icon_size(16))
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)

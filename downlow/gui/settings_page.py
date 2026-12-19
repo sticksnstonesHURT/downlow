@@ -12,7 +12,8 @@ from downlow.config import UI_SCALES, VALID_BROWSERS, valid_rate_limit
 
 from .controller import QueueController
 from .dialogs import choose_path
-from .style import ACCENT, Button, ComboBox, ElidedLabel, icon, label
+from .icons import add_clear_action, glyph
+from .style import ACCENT, Button, ComboBox, ElidedLabel, label
 
 QUALITIES = (2160, 1440, 1080, 720, 480)
 SUBTITLE_LABELS = {
@@ -36,9 +37,7 @@ def _group(title: str, symbol: str, *, span: int = -1) -> tuple[QFrame, QGridLay
     grid.setVerticalSpacing(7)
     header = QHBoxLayout()
     header.setSpacing(8)
-    glyph = label("", "hint")
-    glyph.setPixmap(icon(symbol, ACCENT).pixmap(18, 18))
-    header.addWidget(glyph)
+    header.addWidget(glyph(symbol, ACCENT, 18, "hint"))
     header.addWidget(label(title, "section"))
     header.addStretch()
     grid.addLayout(header, 0, 0, 1, span)
@@ -85,7 +84,7 @@ class SettingsPage(QWidget):
         header.addWidget(label("Settings", "title"))
         self.feedback = ElidedLabel()
         header.addWidget(self.feedback, 1)
-        self.discard_button = Button("Discard", role="quiet")
+        self.discard_button = Button("Discard", "cancel", role="quiet")
         self.save_button = Button("Save changes", "check", role="primary", color="#FFFFFF")
         header.addWidget(self.discard_button)
         header.addWidget(self.save_button)
@@ -153,7 +152,7 @@ class SettingsPage(QWidget):
         grid.addWidget(label("Cookie files take precedence.", "hint"), 1, 2, 1, 2)
         self.cookies_file = self._path_field(grid, 2, "Cookie file", file=True)
         self.cookies_file.setPlaceholderText("Optional cookies.txt")
-        self.cookies_file.setClearButtonEnabled(True)
+        add_clear_action(self.cookies_file)
         grid.setColumnStretch(1, 1)
         groups.addWidget(cookies)
         groups.addStretch()
@@ -186,7 +185,7 @@ class SettingsPage(QWidget):
     def _path_field(self, grid: QGridLayout, row: int, name: str, *, file: bool = False) -> QLineEdit:
         field = QLineEdit()
         field.setAccessibleName(name)
-        browse = Button("Browse…")
+        browse = Button("Browse…", "folder")
         browse.setAccessibleName(f"Browse for {name.lower()}")
 
         def choose() -> None:

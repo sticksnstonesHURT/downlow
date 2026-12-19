@@ -7,8 +7,9 @@ from PySide6.QtWidgets import (
 from downlow import DownloadRequest
 
 from .controller import Job
+from .icons import glyph
 from .job_card import JobCard
-from .style import ACCENT, Button, icon, label
+from .style import ACCENT, Button, label
 
 
 class Activity(QWidget):
@@ -44,10 +45,7 @@ class Activity(QWidget):
         center = QVBoxLayout(self.empty)
         center.setContentsMargins(0, 0, 0, 0)
         center.setSpacing(7)
-        self.symbol = label("", "emptyIcon")
-        self.symbol.setFixedSize(54, 54)
-        self.symbol.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.symbol.setPixmap(icon("download", ACCENT).pixmap(28, 28))
+        self.symbol = glyph("download", ACCENT, 28, "emptyIcon", box=54)
         heading = label("Your queue is empty", "heading")
         self.hint = label("Paste a link or drop a text file into the URL field.", "hint")
         center.addStretch()
