@@ -3,6 +3,8 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
+DEFAULT_UI_SCALE = "150"
+
 
 @dataclass(frozen=True, slots=True)
 class CookieSettings:
@@ -21,7 +23,7 @@ class Settings:
     default_quality: int | None = None
     default_subtitles: str = "off"
     default_sponsorblock: str = "none"
-    ui_scale: str = "auto"
+    ui_scale: str = DEFAULT_UI_SCALE
 
 
 @dataclass(frozen=True, slots=True)

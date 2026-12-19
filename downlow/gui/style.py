@@ -84,30 +84,35 @@ class ElidedLabel(QLabel):
 
 
 class ComboBox(QComboBox):
-    """Leave the native popup and keyboard handling intact."""
+    """Match the field width while leaving popup placement to Qt."""
+
+    def showPopup(self) -> None:
+        popup = self.view().window()
+        if popup.windowType() == Qt.WindowType.Popup:
+            popup.setFixedWidth(self.width())
+        super().showPopup()
 
     def paintEvent(self, event) -> None:
         super().paintEvent(event)
         with QPainter(self) as painter:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             painter.setPen(QPen(QColor(MUTED if self.isEnabled() else "#586371"), 1.6))
-            painter.translate(self.width() - 17, self.height() // 2)
+            scale = self.height() / 40
+            painter.translate(self.width() - 17 * scale, self.height() / 2)
+            painter.scale(scale, scale)
             painter.drawPolyline(QPolygon([QPoint(-4, -2), QPoint(0, 2), QPoint(4, -2)]))
 
 
 def apply_theme(window: QWidget, *, ui_scale: str) -> float:
-    """Scale logical sizes only by the portion Qt hasn't already applied."""
+    """Apply the preference exactly once, through Qt or through logical widget sizes."""
     screen = window.screen()
-    dpr = screen.devicePixelRatio() if screen else 1.0
-    configured = 1.0 if ui_scale == "auto" else int(ui_scale) / 100
-    try:
-        requested = float(os.environ.get("QT_SCALE_FACTOR", configured))
-    except ValueError:
-        requested = configured
-    scale = min(2.0, max(1.0, requested / max(1.0, dpr)))
-    if ui_scale == "auto" and screen and dpr <= 1.05 and "QT_SCALE_FACTOR" not in os.environ:
-        width = screen.geometry().width()
-        scale = 1.2 if width >= 3200 else 16 / 15 if width >= 2400 else 1.0
+    scale = 1.0
+    if "QT_SCALE_FACTOR" not in os.environ:
+        if ui_scale != "auto":
+            scale = int(ui_scale) / 100
+        elif screen and screen.devicePixelRatio() <= 1.05:
+            width = screen.geometry().width()
+            scale = 1.2 if width >= 3200 else 16 / 15 if width >= 2400 else 1.0
     font = QApplication.font()
     font.setPixelSize(round(15 * scale))
     QApplication.setFont(font)
@@ -127,9 +132,10 @@ def apply_theme(window: QWidget, *, ui_scale: str) -> float:
     sizes = {
         "small": 13, "caption": 12, "heading": 18, "title": 26, "brand": 21,
         "height": 38, "compact": 28, "padding": 11, "indicator": 16,
+        "item": 7, "dropdown": 24, "right": 12,
     }
     pixels = {name: round(value * scale) for name, value in sizes.items()}
-    window.setStyleSheet(_STYLE % {**pixels, "mono": fixed.family()})
+    window.setStyleSheet(_STYLE % {**pixels, "body": font.pixelSize(), "mono": fixed.family()})
     return scale
 
 
@@ -181,14 +187,20 @@ QPushButton#nav {
 }
 QPushButton#nav:checked { background: #163223; color: #65D979; font-weight: 600; }
 QPushButton#nav[compact="true"] { text-align: center; padding: 0; }
-QComboBox { padding-right: 12px; }
+QComboBox { padding-right: %(right)dpx; }
 QComboBox QLineEdit { border: none; padding: 0; background: transparent; }
-QComboBox::drop-down { width: 24px; border: none; background: transparent; }
+QComboBox::drop-down { width: %(dropdown)dpx; border: none; background: transparent; }
 QComboBox QAbstractItemView, QListWidget {
     background: #21262D; color: #E6EDF3; selection-background-color: #255E36;
     selection-color: #FFFFFF; outline: none;
 }
-QComboBox QAbstractItemView::item, QListWidget::item { padding: 7px; }
+QListWidget::item { padding: 7px; }
+QComboBox QAbstractItemView {
+    background: #161B22; border: 1px solid #30363D; font-size: %(body)dpx;
+}
+QComboBox QAbstractItemView::item { padding: %(item)dpx %(padding)dpx; }
+QComboBox QAbstractItemView::item:hover { background: #303D4B; color: #FFFFFF; }
+QComboBox QAbstractItemView::item:selected { background: #255E36; color: #FFFFFF; }
 QLineEdit:hover, QComboBox:hover, QPushButton:hover { border-color: #586270; }
 QPushButton:pressed { background: #161B22; }
 QPushButton#primary { background: #2EA043; color: #FFFFFF; font-weight: 600; border-color: #3FB950; }

@@ -57,7 +57,7 @@ class MainWindow(QMainWindow):
         self.content = QHBoxLayout()
         shell.addLayout(self.content, 1)
         self.pages = QStackedWidget()
-        self.pages.setMaximumWidth(round(1120 * self._scale))
+        self.pages.setMaximumWidth(self._px(1120))
         self.content.addStretch()
         self.content.addWidget(self.pages, 1)
         self.content.addStretch()
@@ -97,6 +97,9 @@ class MainWindow(QMainWindow):
         else:
             self._tools_ready()
 
+    def _px(self, size: int) -> int:
+        return round(size * self._scale)
+
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         if hasattr(self, "panel"):
@@ -111,16 +114,16 @@ class MainWindow(QMainWindow):
         self._layout_key = (narrow, short, compact)
         self.rail.set_compact(narrow)
         self.source.setPlaceholderText("Paste a URL" if compact else "Paste a URL or drop a links file")
-        x, y = (15 if narrow else 28), (10 if short else 22)
+        x, y = self._px(15 if narrow else 28), self._px(10 if short else 22)
         self.content.setContentsMargins(x, y, x, y)
-        self.workspace.setSpacing(10 if short else 18)
-        pad = round((12 if short or narrow else 18) * self._scale)
+        self.workspace.setSpacing(self._px(10 if short else 18))
+        pad = self._px(12 if short or narrow else 18)
         self.panel.layout().setContentsMargins(pad, pad, pad, pad)
-        self.panel.layout().setSpacing(9 if short else 15)
+        self.panel.layout().setSpacing(self._px(9 if short else 15))
 
     def _header(self) -> QHBoxLayout:
         header = QHBoxLayout()
-        header.setSpacing(14)
+        header.setSpacing(self._px(14))
         header.addWidget(label("Downloads", "title"))
         self.input_hint = ElidedLabel()
         header.addWidget(self.input_hint, 1)
@@ -135,7 +138,7 @@ class MainWindow(QMainWindow):
         panel.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         layout = QVBoxLayout(panel)
         top = QHBoxLayout()
-        top.setSpacing(9)
+        top.setSpacing(self._px(9))
         self.source = SourceInput()
         self.source.setObjectName("source")
         self.source.setAccessibleName("URL or links file")
@@ -151,8 +154,8 @@ class MainWindow(QMainWindow):
         layout.addLayout(top)
 
         fields = QGridLayout()
-        fields.setHorizontalSpacing(12)
-        fields.setVerticalSpacing(6)
+        fields.setHorizontalSpacing(self._px(12))
+        fields.setVerticalSpacing(self._px(6))
         self.mode = ComboBox()
         for value, name in MODES.items():
             self.mode.addItem(name, value)
@@ -179,7 +182,7 @@ class MainWindow(QMainWindow):
         layout.addLayout(fields)
 
         folder = QHBoxLayout()
-        folder.setSpacing(10)
+        folder.setSpacing(self._px(10))
         self.folder = QLineEdit()
         self.folder.setObjectName("folder")
         self.folder.setAccessibleName("Output folder")
@@ -189,7 +192,7 @@ class MainWindow(QMainWindow):
         self.browse_button.setToolTip("Change the output folder for this session.")
         folder.addWidget(self.folder, 1)
         folder.addWidget(self.browse_button)
-        folder.addSpacing(8)
+        folder.addSpacing(self._px(8))
         folder.addWidget(self.playlist)
         layout.addLayout(folder)
         self.message = ElidedLabel(role="error")
@@ -222,8 +225,8 @@ class MainWindow(QMainWindow):
             self.source.setFocus()
         bar = self.statusBar()
         bar.setSizeGripEnabled(False)
-        bar.setMinimumHeight(round(38 * self._scale))
-        bar.setContentsMargins(14, 0, 16, 0)
+        bar.setMinimumHeight(self._px(38))
+        bar.setContentsMargins(self._px(14), 0, self._px(16), 0)
         bar.showMessage("Ready")
         tools = self.controller.tools
         for name, path in (
@@ -237,8 +240,8 @@ class MainWindow(QMainWindow):
             pill.setToolTip(status)
             pill.setAccessibleName(status)
             row = QHBoxLayout(pill)
-            row.setContentsMargins(8, 2, 9, 2)
-            row.setSpacing(4)
+            row.setContentsMargins(self._px(8), self._px(2), self._px(9), self._px(2))
+            row.setSpacing(self._px(4))
             indicator = label("", "indicator")
             indicator.setPixmap(icon("check" if path else "missing", ACCENT if path else AMBER).pixmap(14, 14))
             row.addWidget(indicator)

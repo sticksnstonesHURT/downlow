@@ -10,6 +10,9 @@ def _apply_ui_scale(scale: str | None = None) -> None:
     """Qt reads its scale factor during application construction."""
     if "QT_SCALE_FACTOR" in os.environ:
         return
+    # Keep Wayland popup coordinates in native logical units. The theme scales the controls.
+    if "WAYLAND_DISPLAY" in os.environ or "WSL_DISTRO_NAME" in os.environ or os.path.exists("/mnt/wslg"):
+        return
     if scale is None:
         scale = load_settings().ui_scale
     if scale != "auto":

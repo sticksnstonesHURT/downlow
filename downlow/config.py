@@ -7,7 +7,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from threading import Lock
 
-from .models import CookieSettings, DownloadMode, Settings, SponsorBlock
+from .models import DEFAULT_UI_SCALE, CookieSettings, DownloadMode, Settings, SponsorBlock
 
 VALID_BROWSERS = ("firefox", "chrome", "edge", "brave", "opera", "vivaldi", "chromium", "safari")
 VIDEO_CONTAINERS = ("mkv", "mp4")
@@ -57,6 +57,7 @@ def load_settings(
         "music_dir": str(Path.home() / "Downloads" / "Youtube Music"),
         "cookies_from_browser": "",
         "cookies_file": "",
+        "ui_scale": DEFAULT_UI_SCALE,
     }
     data = {}
     warning = None
@@ -103,7 +104,7 @@ def load_settings(
         default_quality=quality if type(quality) is int and quality > 0 else None,
         default_subtitles=choice("default_subtitles", ("off", "en"), "off"),
         default_sponsorblock=choice("default_sponsorblock", tuple(p.value for p in SponsorBlock), "none"),
-        ui_scale=choice("ui_scale", UI_SCALES, "auto"),
+        ui_scale=choice("ui_scale", UI_SCALES, DEFAULT_UI_SCALE),
     )
 
 
@@ -136,7 +137,7 @@ def save_settings(settings: Settings, config_file: Path | None = None) -> None:
         "default_quality": settings.default_quality,
         "default_subtitles": settings.default_subtitles,
         "default_sponsorblock": settings.default_sponsorblock,
-        "ui_scale": settings.ui_scale if settings.ui_scale in UI_SCALES else "auto",
+        "ui_scale": settings.ui_scale if settings.ui_scale in UI_SCALES else DEFAULT_UI_SCALE,
     })
 
 
