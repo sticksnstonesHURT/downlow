@@ -14,9 +14,8 @@ from downlow.commands import ENGLISH_SUBTITLES
 from .activity import Activity
 from .controller import Job, JobState, QueueController
 from .dialogs import CookieDialog, DetailsDialog, SubtitleDialog, choose_path
-from .job_card import MODES
 from .navigation import Rail
-from .settings_page import QUALITIES, SPONSORS, SettingsPage
+from .settings_page import QUALITIES, SPONSORS, SettingsPage, mode_choices, restore_mode, selected_mode
 from .source import SourceInput
 from .style import ACCENT, AMBER, Button, ComboBox, ElidedLabel, apply_theme, icon, label
 from .worker import CookiePrompt, InspectionRequest, InspectionResult
@@ -156,37 +155,40 @@ class MainWindow(QMainWindow):
         fields = QGridLayout()
         fields.setHorizontalSpacing(self._px(12))
         fields.setVerticalSpacing(self._px(6))
-        self.mode = ComboBox()
-        for value, name in MODES.items():
-            self.mode.addItem(name, value)
+        self.mode, self.audio_format = mode_choices("Format")
         self.quality = ComboBox()
         self.quality.setProperty("numeric", True)
         self.quality.setToolTip("Maximum video quality. Inspect a video to see available resolutions.")
-        self.subtitle_button = Button("Off")
-        self.subtitle_button.setToolTip("Choose English or inspect a video to see all its tracks.")
-        self.subtitle_button.setObjectName("subtitle")
+        self.subtitles = ComboBox()
+        self.subtitles.setToolTip("Choose English or inspect a video to see all its tracks.")
         self.sponsor = ComboBox()
         self.playlist = QCheckBox("Playlist")
         self.playlist.setToolTip("Download the whole playlist for a single link.")
         for column, (name, field) in enumerate([
             ("Mode", self.mode), ("Quality", self.quality),
-            ("Subtitles", self.subtitle_button), ("SponsorBlock", self.sponsor),
+            ("Subtitles", self.subtitles), ("SponsorBlock", self.sponsor),
         ]):
             caption = label(name, "field")
             caption.setBuddy(field)
+            if field is self.quality:
+                self.quality_label = caption
+            elif field is self.subtitles:
+                self.subtitle_label = caption
             field.setAccessibleName(name)
             field.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
             fields.addWidget(caption, 0, column)
             fields.addWidget(field, 1, column)
             fields.setColumnStretch(column, (30, 19, 20, 31)[column])
+        fields.addWidget(self.audio_format, 1, 1, 1, 2)
+        self.audio_format.hide()
         layout.addLayout(fields)
 
         folder = QHBoxLayout()
         folder.setSpacing(self._px(10))
         self.folder = QLineEdit()
-        self.folder.setObjectName("folder")
         self.folder.setAccessibleName("Output folder")
-        self.folder.setReadOnly(True)
+        self.folder.setPlaceholderText("Output folder")
+        self.folder.setToolTip("Folder changes apply to this session.")
         self.folder.addAction(icon("folder"), QLineEdit.ActionPosition.LeadingPosition)
         self.browse_button = Button("Browse…", role="action")
         self.browse_button.setToolTip("Change the output folder for this session.")
@@ -209,7 +211,8 @@ class MainWindow(QMainWindow):
         self.add_button.clicked.connect(self._enqueue)
         self.mode.currentIndexChanged.connect(self._change_mode)
         self.playlist.toggled.connect(self._reset_inspection)
-        self.subtitle_button.clicked.connect(self._pick_subtitles)
+        self.subtitles.activated.connect(self._pick_subtitles)
+        self.folder.editingFinished.connect(self._commit_folder)
         self.browse_button.clicked.connect(self._browse)
         return panel
 
@@ -277,7 +280,7 @@ class MainWindow(QMainWindow):
     def _apply_defaults(self) -> None:
         settings = self.controller.settings
         with QSignalBlocker(self.mode):
-            self.mode.setCurrentIndex(self.mode.findData(DownloadMode(settings.default_mode)))
+            restore_mode(self.mode, self.audio_format, settings.default_mode)
         self._change_mode()
         if self.controller.tools.ffmpeg:
             preset = self.sponsor.findData(SponsorBlock(settings.default_sponsorblock))
@@ -285,7 +288,13 @@ class MainWindow(QMainWindow):
 
     @Slot()
     def _change_mode(self) -> None:
-        video = self.mode.currentData() is DownloadMode.VIDEO
+        video = self.mode.currentData() == "video"
+        self.quality_label.setText("Quality" if video else "Format")
+        self.quality_label.setBuddy(self.quality if video else self.audio_format)
+        self.quality.setVisible(video)
+        self.subtitle_label.setVisible(video)
+        self.subtitles.setVisible(video)
+        self.audio_format.setVisible(not video)
         previous = self.sponsor.currentData()
         self.sponsor.clear()
         for preset, label in SPONSORS.items():
@@ -298,23 +307,36 @@ class MainWindow(QMainWindow):
         self._reset_inspection()
 
     def _show_folder(self) -> None:
-        path = str(self.controller.output_dir(self.mode.currentData()))
+        path = str(self.controller.output_dir(selected_mode(self.mode, self.audio_format)))
         self.folder.setText(path)
-        self.folder.setToolTip(f"{path}\nFolder changes apply to this session.")
         self.folder.setCursorPosition(len(path))
+
+    def _commit_folder(self) -> bool:
+        path = self.folder.text().strip()
+        if not path:
+            self._notice("Enter an output folder or choose one with Browse.")
+            return False
+        try:
+            self.controller.set_output_dir(selected_mode(self.mode, self.audio_format), Path(path))
+        except (OSError, RuntimeError, ValueError) as exc:
+            self._notice(str(exc))
+            return False
+        return True
 
     @Slot()
     def _browse(self) -> None:
         def selected(folder: str) -> None:
-            self.controller.set_output_dir(self.mode.currentData(), Path(folder))
-            self._show_folder()
-            self._notice("")
+            self.folder.setText(folder)
+            if self._commit_folder():
+                self._notice("")
 
-        choose_path(self, "Choose output folder", selected)
+        choose_path(self.folder, "Choose output folder", selected, scale=self._scale)
 
     @Slot()
     def _open_folder(self) -> None:
-        path = self.controller.output_dir(self.mode.currentData())
+        if not self._commit_folder():
+            return
+        path = self.controller.output_dir(selected_mode(self.mode, self.audio_format))
         # Let the desktop handle network drives without first probing the path here.
         if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.absolute()))):
             self._notice("Could not open the folder. Missing folders are created when a download starts.")
@@ -353,7 +375,7 @@ class MainWindow(QMainWindow):
             self.controller.cancel(previous)
         self._snapshot = None
         self._notice("")
-        video = self.mode.currentData() is DownloadMode.VIDEO
+        video = self.mode.currentData() == "video"
         settings = self.controller.settings
         self.quality.clear()
         self.quality.addItem("Best", None)
@@ -361,10 +383,9 @@ class MainWindow(QMainWindow):
             self.quality.addItem(f"{height}p", height)
         if video:
             self._select_quality(settings.default_quality)
-        self._subtitles = ENGLISH_SUBTITLES if video and settings.default_subtitles == "en" else ()
-        self.subtitle_button.setText("English" if self._subtitles else "Off")
+        self._subtitle_options(use_english=video and settings.default_subtitles == "en")
         self.quality.setEnabled(video)
-        self.subtitle_button.setEnabled(video)
+        self.subtitles.setEnabled(video)
         self.inspect_button.setIcon(icon("inspect"))
         self.inspect_button.setText("Inspect")
         self.inspect_button.setEnabled(video and not self.playlist.isChecked())
@@ -397,30 +418,41 @@ class MainWindow(QMainWindow):
             self.quality.addItem(label, option.height)
         settings = self.controller.settings
         self._select_quality(result.metadata.resolve_height(settings.default_quality))
-        if settings.default_subtitles == "en":
-            self._subtitles = tuple(t for t in result.metadata.subtitles if t.code in ("en", "en-orig"))
-            self.subtitle_button.setText("English" if self._subtitles else "Off")
-        if not result.metadata.subtitles:
-            self.subtitle_button.setText("Unavailable")
+        self._subtitle_options(use_english=settings.default_subtitles == "en")
         self.input_hint.setText(result.metadata.title or "Video inspected")
 
-    @Slot()
-    def _pick_subtitles(self) -> None:
+    def _subtitle_options(self, *, use_english: bool | None = None) -> None:
         tracks = self._snapshot.metadata.subtitles if self._snapshot else None
-        dialog = SubtitleDialog(tracks, self._subtitles, self)
+        english = ENGLISH_SUBTITLES if tracks is None else tuple(t for t in tracks if t.code in ("en", "en-orig"))
+        if use_english is not None:
+            self._subtitles = english if use_english else ()
+        self.subtitles.clear()
+        self.subtitles.addItem("Unavailable" if tracks == () else "Off", ())
+        if english:
+            self.subtitles.addItem("English", english)
+        if self._subtitles:
+            if self._subtitles != english:
+                name = self._subtitles[0].code if len(self._subtitles) == 1 else f"{len(self._subtitles)} tracks"
+                self.subtitles.addItem(name, self._subtitles)
+            self.subtitles.setCurrentIndex(self.subtitles.count() - 1)
+        if tracks:
+            self.subtitles.addItem("Choose tracks…")
+
+    @Slot(int)
+    def _pick_subtitles(self, index: int) -> None:
+        tracks = self.subtitles.itemData(index)
+        if tracks is not None:
+            self._subtitles = tuple(tracks)
+            return
+        if self._snapshot is None:
+            return
+        self._subtitle_options()
+        dialog = SubtitleDialog(self._snapshot.metadata.subtitles, self._subtitles, self)
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
 
         def selected() -> None:
             self._subtitles = dialog.selection()
-            text = "Off"
-            if self._subtitles:
-                if tracks is None:
-                    text = "English"
-                elif len(self._subtitles) == 1:
-                    text = self._subtitles[0].code
-                else:
-                    text = f"{len(self._subtitles)} tracks"
-            self.subtitle_button.setText(text)
+            self._subtitle_options()
 
         dialog.accepted.connect(selected)
         dialog.open()
@@ -442,7 +474,7 @@ class MainWindow(QMainWindow):
             self.inspect_button.setIcon(icon("stop"))
             self.inspect_button.setText("Cancel")
             self.quality.setEnabled(False)
-            self.subtitle_button.setEnabled(False)
+            self.subtitles.setEnabled(False)
             self.add_button.setEnabled(False)
             self.input_hint.setText("Inspection queued" if self.controller.busy else "Inspecting…")
             self._inspecting = self.controller.inspect(targets[0])
@@ -450,7 +482,9 @@ class MainWindow(QMainWindow):
         if self.playlist.isChecked() and len(targets) != 1:
             self._notice("Use one link for a playlist, or turn off Playlist for a batch.")
             return
-        mode = self.mode.currentData()
+        if not self._commit_folder():
+            return
+        mode = selected_mode(self.mode, self.audio_format)
         settings = self.controller.settings
         cookies = settings.cookies
         title = ""
@@ -463,8 +497,10 @@ class MainWindow(QMainWindow):
             title = self._snapshot.metadata.title
         request = DownloadRequest(
             targets, self.controller.output_dir(mode), mode,
-            playlist=self.playlist.isChecked(), quality=self.quality.currentData(),
-            subtitles=self._subtitles, sponsorblock=self.sponsor.currentData(), cookies=cookies,
+            playlist=self.playlist.isChecked(),
+            quality=self.quality.currentData() if mode is DownloadMode.VIDEO else None,
+            subtitles=self._subtitles if mode is DownloadMode.VIDEO else (),
+            sponsorblock=self.sponsor.currentData(), cookies=cookies,
             rate_limit=settings.rate_limit, container=settings.container,
         )
         self.controller.enqueue(request, title=title)
@@ -505,7 +541,7 @@ class MainWindow(QMainWindow):
         self.inspect_button.setText("Inspect")
         self.inspect_button.setEnabled(True)
         self.quality.setEnabled(True)
-        self.subtitle_button.setEnabled(self._snapshot is None or bool(self._snapshot.metadata.subtitles))
+        self.subtitles.setEnabled(self._snapshot is None or bool(self._snapshot.metadata.subtitles))
         self.add_button.setEnabled(True)
         if job.state is not JobState.COMPLETED:
             self.input_hint.setText("Inspection " + job.state.value.lower())

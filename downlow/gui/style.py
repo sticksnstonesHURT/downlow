@@ -178,7 +178,6 @@ QLineEdit, QComboBox, QPushButton, QListWidget, QPlainTextEdit {
     padding: 0 %(padding)dpx; min-height: %(height)dpx;
 }
 QLineEdit#source { background: #0D1117; }
-QLineEdit#folder { background: transparent; color: #B9C3CE; font-size: %(small)dpx; border: none; padding: 0; min-height: %(compact)dpx; }
 QPlainTextEdit { padding: 10px; }
 QPushButton { font-weight: 500; }
 QPushButton#nav {
@@ -205,7 +204,6 @@ QLineEdit:hover, QComboBox:hover, QPushButton:hover { border-color: #586270; }
 QPushButton:pressed { background: #161B22; }
 QPushButton#primary { background: #2EA043; color: #FFFFFF; font-weight: 600; border-color: #3FB950; }
 QPushButton#primary:pressed { background: #238636; }
-QPushButton#subtitle { text-align: left; }
 QPushButton#quiet, QPushButton#action, QPushButton#cancel {
     min-height: %(compact)dpx; padding: 0 %(padding)dpx; color: #CED6DF; font-size: %(small)dpx;
 }
@@ -216,7 +214,7 @@ QPushButton:focus, QComboBox:focus, QLineEdit:focus, QPushButton#nav:focus, QPus
     border: 1px solid #3FB950;
 }
 QPushButton#primary:focus { border-color: #AAEDB2; }
-QPushButton:disabled, QPushButton#subtitle:disabled, QComboBox:disabled {
+QPushButton:disabled, QComboBox:disabled {
     color: #77828F; border-color: #30363D; background: #191E24;
 }
 QPushButton#quiet:disabled { color: #64707D; }

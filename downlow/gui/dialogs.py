@@ -1,11 +1,12 @@
 """Short-lived prompts and reports for the Downloads page."""
 import sys
 from collections.abc import Callable
+from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSize, Qt, QThreadPool, QTimer
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
-    QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QLabel, QListWidget, QListWidgetItem,
+    QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem,
     QPlainTextEdit, QVBoxLayout, QWidget,
 )
 
@@ -17,18 +18,54 @@ from .controller import Job
 from .style import ComboBox
 
 
-def choose_path(parent: QWidget, title: str, selected: Callable[[str], None], *, file: bool = False) -> None:
-    """Open the native picker without resolving the current path on the UI thread."""
-    dialog = QFileDialog(parent, title)
-    dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-    if file:
-        dialog.setFileMode(QFileDialog.FileMode.ExistingFile)
-        dialog.setNameFilter("Text files (*.txt);;All files (*)")
-    else:
-        dialog.setFileMode(QFileDialog.FileMode.Directory)
-        dialog.setOption(QFileDialog.Option.ShowDirsOnly)
-    dialog.fileSelected.connect(selected)
-    dialog.open()
+def _starting_directory(initial: str) -> Path:
+    """Find a usable ancestor without falling back to the filesystem root."""
+    initial = initial.strip()
+    if not initial:
+        return Path.home()
+    try:
+        path = Path(initial).expanduser().absolute()
+    except (OSError, RuntimeError, ValueError):
+        return Path.home()
+    while path != path.parent:
+        try:
+            if path.is_dir():
+                return path
+        except (OSError, ValueError):
+            pass
+        path = path.parent
+    return Path.home()
+
+
+def choose_path(
+    field: QLineEdit, title: str, selected: Callable[[str], None], *, scale: float, file: bool = False,
+) -> None:
+    initial = field.text()
+
+    def show(directory: Path) -> None:
+        if not field.isVisible() or field.text() != initial:
+            return
+        dialog = QFileDialog(field.window(), title, str(directory))
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        minimum = QSize(680, 440) * scale
+        if screen := field.screen():
+            minimum = minimum.boundedTo(screen.availableGeometry().size() * 0.9)
+        dialog.setMinimumSize(minimum)
+        if file:
+            dialog.setFileMode(QFileDialog.FileMode.ExistingFile)
+            dialog.setNameFilter("Text files (*.txt);;All files (*)")
+        else:
+            dialog.setFileMode(QFileDialog.FileMode.Directory)
+            dialog.setOption(QFileDialog.Option.ShowDirsOnly)
+        dialog.fileSelected.connect(selected)
+        dialog.open()
+
+    def locate() -> None:
+        # Mounted drives can be slow. Only construct widgets back on the GUI thread.
+        directory = _starting_directory(initial)
+        QTimer.singleShot(0, field, lambda: show(directory))
+
+    QThreadPool.globalInstance().start(locate)
 
 
 class DetailsDialog(QDialog):

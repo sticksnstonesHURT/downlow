@@ -7,12 +7,11 @@ from PySide6.QtWidgets import (
     QSizePolicy, QVBoxLayout, QWidget,
 )
 
-from downlow import CookieSettings, Settings, SponsorBlock
+from downlow import CookieSettings, DownloadMode, Settings, SponsorBlock
 from downlow.config import UI_SCALES, VALID_BROWSERS, valid_rate_limit
 
 from .controller import QueueController
 from .dialogs import choose_path
-from .job_card import MODES
 from .style import ACCENT, Button, ComboBox, ElidedLabel, LineEdit, icon, label
 
 QUALITIES = (2160, 1440, 1080, 720, 480)
@@ -48,6 +47,24 @@ def _choice(name: str, options: dict, *, numeric: bool = False) -> ComboBox:
     for key, text in options.items():
         box.addItem(text, key)
     return box
+
+
+def mode_choices(format_label: str) -> tuple[ComboBox, ComboBox]:
+    mode = _choice("Mode", {"video": "Video", "audio": "Audio"})
+    audio_format = _choice(format_label, {"audio_mp3": "MP3", "audio_original": "Opus (Original)"})
+    audio_format.setToolTip("Original keeps the source audio. Its codec may vary.")
+    return mode, audio_format
+
+
+def restore_mode(mode: ComboBox, audio_format: ComboBox, default: str) -> None:
+    # Legacy audio_both opens as Audio with MP3 selected.
+    audio = "audio_original" if default == "audio_original" else "audio_mp3"
+    audio_format.setCurrentIndex(audio_format.findData(audio))
+    mode.setCurrentIndex(mode.findData("video" if default == "video" else "audio"))
+
+
+def selected_mode(mode: ComboBox, audio_format: ComboBox) -> DownloadMode:
+    return DownloadMode.VIDEO if mode.currentData() == "video" else DownloadMode(audio_format.currentData())
 
 
 class SettingsPage(QWidget):
@@ -94,7 +111,7 @@ class SettingsPage(QWidget):
         groups.addWidget(folders)
 
         defaults, self.defaults = _group("Download defaults", "settings")
-        self.mode = _choice("Mode", {m.value: name for m, name in MODES.items()})
+        self.mode, self.audio_format = mode_choices("Default audio format")
         self.quality = _choice("Max quality", {None: "Best", **{n: f"{n}p" for n in QUALITIES}}, numeric=True)
         self.container = _choice("Container", {"mkv": "MKV (recommended)", "mp4": "MP4"})
         self.subtitles = _choice("Subtitles", {"off": "Off", "en": "English"})
@@ -111,6 +128,7 @@ class SettingsPage(QWidget):
             self._fields.append((caption, field))
         self._columns = 0
         self._arrange(3)
+        self.mode.currentIndexChanged.connect(self._change_mode)
         groups.addWidget(defaults)
 
         cookies, grid = _group("Cookies", "lock")
@@ -143,8 +161,22 @@ class SettingsPage(QWidget):
             row, col = divmod(i, columns)
             self.defaults.addWidget(caption, 1 + 2 * row, col)
             self.defaults.addWidget(field, 2 + 2 * row, col)
+            if field is self.quality:
+                self.quality_label = caption
+                self.defaults.addWidget(self.audio_format, 2 + 2 * row, col)
         for i in range(3):
             self.defaults.setColumnStretch(i, int(i < columns))
+
+    @Slot()
+    def _change_mode(self) -> None:
+        video = self.mode.currentData() == "video"
+        field = self.quality if video else self.audio_format
+        self.quality_label.setText(field.accessibleName())
+        self.quality_label.setBuddy(field)
+        self.quality.setVisible(video)
+        self.audio_format.setVisible(not video)
+        self.subtitles.setEnabled(video)
+        self.container.setEnabled(video)
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -158,7 +190,7 @@ class SettingsPage(QWidget):
         browse.setAccessibleName(f"Browse for {name.lower()}")
 
         def choose() -> None:
-            choose_path(self, name, field.setText, file=file)
+            choose_path(field, name, field.setText, scale=self._scale, file=file)
 
         browse.clicked.connect(choose)
         grid.addWidget(label(name, "field"), row, 0)
@@ -187,8 +219,10 @@ class SettingsPage(QWidget):
         self.video_dir.setText(str(settings.video_dir))
         self.music_dir.setText(str(settings.music_dir))
         self.cookies_file.setText(settings.cookies.file)
+        restore_mode(self.mode, self.audio_format, settings.default_mode)
+        self._change_mode()
         for box, value in (
-            (self.ui_scale, settings.ui_scale), (self.mode, settings.default_mode),
+            (self.ui_scale, settings.ui_scale),
             (self.quality, settings.default_quality), (self.container, settings.container),
             (self.subtitles, settings.default_subtitles), (self.sponsor, settings.default_sponsorblock),
             (self.browser, settings.cookies.browser),
@@ -218,7 +252,8 @@ class SettingsPage(QWidget):
                 video_dir=Path(video), music_dir=Path(music),
                 cookies=CookieSettings(self.browser.currentData(), self.cookies_file.text().strip()),
                 rate_limit=limit, container=self.container.currentData(),
-                default_mode=self.mode.currentData(), default_quality=self.quality.currentData(),
+                default_mode=selected_mode(self.mode, self.audio_format).value,
+                default_quality=self.quality.currentData(),
                 default_subtitles=self.subtitles.currentData(), default_sponsorblock=self.sponsor.currentData(),
                 ui_scale=self.ui_scale.currentData(),
             ))
