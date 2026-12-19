@@ -35,6 +35,25 @@ def test_original_does_not_need_tools():
     assert "--js-runtimes" not in cmd and "--ffmpeg-location" not in cmd
 
 
+@pytest.mark.parametrize("preset,tracks,manual,automatic,languages", [
+    ("off", (), False, False, None),
+    ("en_auto_fallback", (), True, True, "en.*,-live_chat"),
+    ("en_manual", (), True, False, "en.*,-live_chat"),
+    ("en_auto", (), False, True, "en.*,-live_chat"),
+    ("off", (SubtitleTrack("en-US"),), True, False, "en-US"),
+    ("off", (SubtitleTrack("ja", True),), False, True, "ja"),
+])
+def test_subtitle_choices(preset, tracks, manual, automatic, languages):
+    cmd = download_command(replace(REQUEST, subtitle_preset=preset, subtitles=tracks), TOOLS, [])
+    assert ("--write-subs" in cmd) == manual
+    assert ("--write-auto-subs" in cmd) == automatic
+    if languages is None:
+        assert "--sub-langs" not in cmd and "--embed-subs" not in cmd
+    else:
+        assert cmd[cmd.index("--sub-langs") + 1] == languages
+        assert "--embed-subs" in cmd and cmd[cmd.index("--compat-options") + 1] == "no-keep-subs"
+
+
 @pytest.mark.parametrize("mode", list(DownloadMode))
 @pytest.mark.parametrize("limit", ["", "500K", "1.5M"])
 def test_transfer_options_for_all_modes(mode, limit):
@@ -54,6 +73,9 @@ def test_transfer_options_for_all_modes(mode, limit):
 
 
 @pytest.mark.parametrize("request_changes", [
+    {"subtitle_preset": "en_manual", "subtitles": (SubtitleTrack("es"),)},
+    {"mode": DownloadMode.AUDIO_MP3, "subtitle_preset": "en_auto"},
+    {"subtitles": (SubtitleTrack("live_chat"),)},
     {"mode": DownloadMode.AUDIO_MP3, "quality": 720},
     {"mode": DownloadMode.AUDIO_BOTH, "sponsorblock": SponsorBlock.MARK},
     {"quality": 0},

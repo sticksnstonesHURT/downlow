@@ -67,27 +67,40 @@ def _resolutions(raw: object) -> tuple[Resolution, ...]:
     return tuple(result)
 
 
-def _track(code: str, tracks: object, auto: bool) -> SubtitleTrack:
-    name = code
-    if isinstance(tracks, list) and tracks and isinstance(tracks[0], dict):
-        name = str(tracks[0].get("name", code))
-    return SubtitleTrack(code, auto, name)
+def _tracks(raw: object, *, auto: bool) -> tuple[SubtitleTrack, ...]:
+    """yt-dlp groups multiple subtitle file formats under each language key."""
+    if not isinstance(raw, dict):
+        return ()
+    tracks = {}
+    for code, formats in raw.items():
+        if not isinstance(code, str):
+            continue
+        code = code.strip()
+        if not code or code == "live_chat" or code in tracks:
+            continue
+        name = code
+        if isinstance(formats, list):
+            for entry in formats:
+                label = entry.get("name") if isinstance(entry, dict) else None
+                if isinstance(label, str) and label.strip():
+                    name = label.strip()
+                    break
+        tracks[code] = SubtitleTrack(code, auto, name)
+    return tuple(tracks.values())
 
 
 def parse_metadata(info: object) -> VideoMetadata:
     if not isinstance(info, dict):
         raise MetadataError("Unexpected video metadata format.")
-    manual = info.get("subtitles")
-    auto = info.get("automatic_captions")
-    manual = manual if isinstance(manual, dict) else {}
-    tracks = [_track(code, values, False) for code, values in manual.items() if code != "live_chat"]
-    if isinstance(auto, dict):
-        for code, values in auto.items():
-            if code.endswith("-orig") or (code == "en" and "en-orig" not in auto and "en" not in manual):
-                tracks.append(_track(code, values, True))
+    manual = _tracks(info.get("subtitles"), auto=False)
+    auto = _tracks(info.get("automatic_captions"), auto=True)
+    # Preserve the CLI's menu ordering and numeric choices, including its English fallback.
+    use_en = not any(t.code == "en" for t in manual) and not any(t.code == "en-orig" for t in auto)
+    menu = manual + tuple(t for t in auto if t.code.endswith("-orig") or (use_en and t.code == "en"))
     title = info.get("title")
     return VideoMetadata(
-        _resolutions(info.get("formats")), tuple(tracks), title.strip() if isinstance(title, str) else "",
+        _resolutions(info.get("formats")), menu, title.strip() if isinstance(title, str) else "",
+        subtitle_tracks=manual + auto,
     )
 
 

@@ -43,6 +43,28 @@ def test_subtitle_priority(manual, automatic, expected):
     assert parse_metadata({"subtitles": manual, "automatic_captions": automatic}).subtitles == expected
 
 
+def test_all_subtitle_languages_and_english_defaults():
+    data = parse_metadata({
+        "subtitles": {"live_chat": [], "es": [{"name": "Spanish"}],
+                      "en-US": [{}, {"name": "English (SDH)"}, {"name": "English (SDH)"}]},
+        "automatic_captions": {"en-US": [{"name": "English"}], "ja": [{"name": "Japanese"}],
+                               "live_chat": [], "en-orig": []},
+    })
+    manual = SubtitleTrack("en-US", False, "English (SDH)")
+    auto = SubtitleTrack("en-US", True, "English")
+    assert data.subtitle_tracks == (
+        SubtitleTrack("es", False, "Spanish"), manual, auto,
+        SubtitleTrack("ja", True, "Japanese"), SubtitleTrack("en-orig", True, "en-orig"),
+    )
+    assert data.preferred_subtitle("off") is None
+    assert data.preferred_subtitle("en_manual") == data.preferred_subtitle("en_auto_fallback") == manual
+    assert data.preferred_subtitle("en_auto") == auto
+    captions = parse_metadata({"automatic_captions": {"en-orig": []}})
+    assert captions.preferred_subtitle("en_manual") is None
+    assert captions.preferred_subtitle("en_auto_fallback").code == "en-orig"
+    assert parse_metadata({"subtitles": {"es": []}}).preferred_subtitle("en_auto_fallback") is None
+
+
 def test_inspection_context_owns_cache(monkeypatch):
     def fetch(cmd, **kwargs):
         assert cmd[-5:] == ["--js-runtimes", "deno:deno", "--cookies-from-browser", "firefox", "https://x"]

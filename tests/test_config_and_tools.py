@@ -110,16 +110,18 @@ def test_extended_preferences_round_trip_without_migrating_legacy_files(isolated
     legacy = {
         "video_dir": str(tmp_path / "video"), "music_dir": str(tmp_path / "music"),
         "cookies_from_browser": "edge", "cookies_file": "", "other": {"nested": [True, 4]},
+        "default_subtitles": "en",
     }
     path.write_text(json.dumps(legacy), encoding="utf-8")
     original = path.read_bytes()
     initial = config.load_settings()
-    assert initial == Settings(tmp_path / "video", tmp_path / "music", CookieSettings("edge"))
+    assert initial == Settings(tmp_path / "video", tmp_path / "music", CookieSettings("edge"),
+                               default_subtitles="en_auto_fallback")
     assert path.read_bytes() == original
     changed = replace(
         initial, video_dir=tmp_path / "映画", music_dir=tmp_path / "音楽",
         cookies=CookieSettings("brave", "my cookies.txt"), rate_limit="1.5M", container="mp4",
-        default_mode="audio_both", default_quality=720, default_subtitles="en",
+        default_mode="audio_both", default_quality=720, default_subtitles="en_manual",
         default_sponsorblock="skip-sponsors", ui_scale="150",
     )
     config.save_settings(changed)
@@ -130,6 +132,7 @@ def test_extended_preferences_round_trip_without_migrating_legacy_files(isolated
     assert json.loads(path.read_text(encoding="utf-8"))["other"] == legacy["other"]
     config.save_settings(initial)
     assert json.loads(path.read_text(encoding="utf-8"))["default_quality"] is None
+    assert json.loads(path.read_text(encoding="utf-8"))["default_subtitles"] == "en_auto_fallback"
     assert config.load_settings() == initial
 
 

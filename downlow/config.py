@@ -12,7 +12,15 @@ from .models import DEFAULT_UI_SCALE, CookieSettings, DownloadMode, Settings, Sp
 VALID_BROWSERS = ("firefox", "chrome", "edge", "brave", "opera", "vivaldi", "chromium", "safari")
 VIDEO_CONTAINERS = ("mkv", "mp4")
 UI_SCALES = ("auto", "100", "125", "150", "175", "200")
+SUBTITLE_PRESETS = ("off", "en_auto_fallback", "en_manual", "en_auto")
 _lock = Lock()
+
+
+def _subtitle_preset(value: object) -> str:
+    preset = value.strip().lower() if isinstance(value, str) else ""
+    if preset == "en":
+        return "en_auto_fallback"
+    return preset if preset in SUBTITLE_PRESETS else "off"
 
 
 def valid_rate_limit(value: str) -> bool:
@@ -101,7 +109,7 @@ def load_settings(
         container=choice("container", VIDEO_CONTAINERS, "mkv"),
         default_mode=choice("default_mode", tuple(mode.value for mode in DownloadMode), "video"),
         default_quality=quality if type(quality) is int and quality > 0 else None,
-        default_subtitles=choice("default_subtitles", ("off", "en"), "off"),
+        default_subtitles=_subtitle_preset(data.get("default_subtitles")),
         default_sponsorblock=choice("default_sponsorblock", tuple(p.value for p in SponsorBlock), "none"),
         # Legacy and first-run profiles omit this key. Invalid overrides use Qt's automatic sizing.
         ui_scale=choice("ui_scale", UI_SCALES, "auto") if "ui_scale" in data else DEFAULT_UI_SCALE,
@@ -135,7 +143,7 @@ def save_settings(settings: Settings, config_file: Path | None = None) -> None:
         "container": settings.container,
         "default_mode": settings.default_mode,
         "default_quality": settings.default_quality,
-        "default_subtitles": settings.default_subtitles,
+        "default_subtitles": _subtitle_preset(settings.default_subtitles),
         "default_sponsorblock": settings.default_sponsorblock,
         "ui_scale": settings.ui_scale if settings.ui_scale in UI_SCALES else "auto",
     })
