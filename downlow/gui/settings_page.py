@@ -15,6 +15,12 @@ from .dialogs import choose_path
 from .style import ACCENT, Button, ComboBox, ElidedLabel, icon, label
 
 QUALITIES = (2160, 1440, 1080, 720, 480)
+SUBTITLE_LABELS = {
+    "off": "Off",
+    "en_auto_fallback": "English (Auto fallback)",
+    "en_manual": "English (Manual / SDH only)",
+    "en_auto": "English (Auto-generated)",
+}
 SPONSORS = {
     SponsorBlock.NONE: "Off", SponsorBlock.MARK: "Mark sponsors",
     SponsorBlock.SKIP: "Skip sponsors", SponsorBlock.DEEP: "Deep clean",
@@ -114,7 +120,8 @@ class SettingsPage(QWidget):
         self.mode, self.audio_format = mode_choices("Default audio format")
         self.quality = _choice("Max quality", {None: "Best", **{n: f"{n}p" for n in QUALITIES}}, numeric=True)
         self.container = _choice("Container", {"mkv": "MKV (recommended)", "mp4": "MP4"})
-        self.subtitles = _choice("Subtitles", {"off": "Off", "en": "English"})
+        self.subtitles = _choice("Subtitles", SUBTITLE_LABELS)
+        self.subtitles.currentTextChanged.connect(self.subtitles.setToolTip)
         self.sponsor = _choice("SponsorBlock", {preset.value: text for preset, text in SPONSORS.items()})
         speeds = {s: s for s in ("250K", "500K", "1M", "2M", "5M")}
         self.rate_limit = _choice("Speed limit", {"": "Unlimited", **speeds}, numeric=True)

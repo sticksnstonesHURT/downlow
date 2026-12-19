@@ -27,7 +27,7 @@ from downlow import (
     Stage, StageEvent, StartedEvent, SubtitleTrack, ToolSet, VideoMetadata, WarningEvent, load_settings,
 )
 from downlow.gui.controller import Job, JobState, QueueController
-from downlow.gui.dialogs import CookieDialog, DetailsDialog, SubtitleDialog
+from downlow.gui.dialogs import CookieDialog, DetailsDialog
 from downlow.gui.job_card import JobCard
 from downlow.gui.main_window import MainWindow
 from downlow.gui.worker import JobWorker
@@ -39,8 +39,9 @@ OTHER = "https://youtu.be/other"
 TOOLS = ToolSet("yt-dlp", "ffmpeg", "ffprobe", "deno")
 SUCCESS = DownloadResult(DownloadStatus.SUCCESS, 0)
 CANCELLED = DownloadResult(DownloadStatus.CANCELLED, 130)
-TRACKS = (SubtitleTrack("fr", False, "French"), SubtitleTrack("en-orig", True, "English"))
-METADATA = VideoMetadata((Resolution(800, "1080p", 1000), Resolution(360, None, None)), TRACKS)
+TRACKS = (SubtitleTrack("fr", False, "French"), SubtitleTrack("en-orig", True, "English"),
+          SubtitleTrack("ja", True, "Japanese"))
+METADATA = VideoMetadata((Resolution(800, "1080p", 1000), Resolution(360, None, None)), subtitle_tracks=TRACKS)
 
 
 @pytest.fixture(scope="module")
@@ -215,7 +216,7 @@ def test_popup_consumes_click_and_returns_focus_to_combo(window, app):
     assert combo.hasFocus() and not window.folder.hasFocus()
 
 
-def test_inspect_off_thread_and_submit_choices(window, controller, engine, app, tmp_path):
+def test_fetch_off_thread_and_submit_choices(window, controller, engine, app, tmp_path):
     owner = threading.get_ident()
     cache = tmp_path / "meta.json"
 
@@ -230,38 +231,38 @@ def test_inspect_off_thread_and_submit_choices(window, controller, engine, app, 
             cache.unlink()
 
     engine.inspect.side_effect = inspect
+    assert window.fetch_button.text() == "Fetch" and not window.fetch_button.isEnabled()
+    assert window.fetch_button.toolTip() == "Fetch title, available qualities, and all subtitle languages"
     app.clipboard().setText(URL)
     window.paste_button.click()
-    assert window.source.text() == URL
-    window.inspect_button.click()
-    assert not window.add_button.isEnabled()
+    assert window.source.text() == URL and window.fetch_button.isEnabled()
+    assert window.subtitles.currentText() == "Default: Off" and not window.subtitles.isEnabled()
+    window.fetch_button.click()
+    assert not window.add_button.isEnabled() and not window.subtitles.isEnabled()
     wait_for(lambda: not controller.busy)
     assert not cache.exists()
     assert not window.activity.cards
-    assert window.input_hint.text() == "Video inspected"
+    assert window.input_hint.text() == "Video fetched"
     assert window.quality.currentText() == "Best"
     assert window.quality.count() == 3
     assert "1080p" in window.quality.itemText(1)
     window.quality.setCurrentIndex(1)
 
-    index = window.subtitles.findText("Choose tracks…")
-    assert index >= 0
-    window.subtitles.setCurrentIndex(index)
-    window.subtitles.activated.emit(index)
-    dialog = window.findChild(SubtitleDialog)
-    assert dialog.isVisible()
-    dialog.options.item(1).setCheckState(Qt.CheckState.Checked)
-    dialog.accept()
+    assert window.subtitles.isEnabled() and window.subtitles.currentText() == "Off"
+    assert [window.subtitles.itemText(i) for i in range(window.subtitles.count())] == [
+        "Off", "French (fr)", "English [Auto] (en-orig)", "Japanese [Auto] (ja)",
+    ]
+    window.subtitles.setCurrentIndex(3)
     window.sponsor.setCurrentIndex(window.sponsor.findData(SponsorBlock.MARK))
     window.add_button.click()
     wait_for(lambda: not controller.busy)
     request = engine.download.call_args.args[0]
     assert request.targets == (URL,) and request.quality == 800
-    assert request.subtitles == (TRACKS[1],)
+    assert request.subtitles == (TRACKS[2],) and request.subtitle_preset == "off"
     assert request.sponsorblock is SponsorBlock.MARK
     assert request.cookies == CookieSettings("edge")
     assert window.source.text() == ""
-    assert window.subtitles.currentText() == "Off"
+    assert window.subtitles.currentText() == "Default: Off" and not window.subtitles.isEnabled()
     card, = window.activity.cards.values()
     assert card.stage.text() == "Completed"
 
@@ -273,10 +274,11 @@ def test_stale_inspection_cannot_change_new_target(window, engine, controller, t
 
     engine.inspect.side_effect = inspect
     window.source.setText(URL)
-    window.inspect_button.click()
+    window.fetch_button.click()
     window.source.setText(OTHER)
     wait_for(lambda: not controller.busy)
     assert window.quality.findData(800) == -1
+    assert window.fetch_button.isEnabled() and not window.subtitles.isEnabled()
     window.add_button.click()
     wait_for(lambda: not controller.busy)
     request = engine.download.call_args.args[0]
@@ -284,15 +286,42 @@ def test_stale_inspection_cannot_change_new_target(window, engine, controller, t
     assert request.cookies == CookieSettings()
 
 
+def test_fetched_off_and_new_link_restore_direct_preset(window, controller, engine, tmp_path):
+    @contextmanager
+    def inspect(url, **kwargs):
+        yield Inspection(url, CookieSettings(), METADATA, tmp_path / "cache")
+
+    engine.inspect.side_effect = inspect
+    controller.save_preferences(replace(controller.settings, default_subtitles="en_auto"))
+    wait_for(lambda: controller.settings.default_subtitles == "en_auto")
+    window.source.setText(URL)
+    window.fetch_button.click()
+    wait_for(lambda: not controller.busy)
+    assert window.subtitles.currentData() == TRACKS[1]
+    window.subtitles.setCurrentIndex(0)
+    window.add_button.click()
+    wait_for(lambda: not controller.busy)
+    assert engine.download.call_args.args[0].subtitle_preset == "off"
+    window.source.setText(URL)
+    window.fetch_button.click()
+    wait_for(lambda: not controller.busy)
+    window.source.setText(OTHER)
+    assert not window.subtitles.isEnabled() and window.subtitles.currentText() == "Default: English (Auto-generated)"
+    window.add_button.click()
+    wait_for(lambda: not controller.busy)
+    direct = engine.download.call_args.args[0]
+    assert direct.targets == (OTHER,) and direct.subtitle_preset == "en_auto" and not direct.subtitles
+
+
 def test_inspection_failure_renders_and_reenables(window, controller, engine):
     error = DownloadError(ErrorCode.METADATA_ERROR, "Malformed metadata")
     engine.inspect.side_effect = InspectionError(error)
     window.source.setText(URL)
-    window.inspect_button.click()
+    window.fetch_button.click()
     wait_for(lambda: not controller.busy)
     assert window.message.text() == error.message and window.message.isVisible()
-    assert window.inspect_button.isEnabled() and window.add_button.isEnabled()
-    assert window.input_hint.text() == "Inspection failed"
+    assert window.fetch_button.isEnabled() and window.add_button.isEnabled()
+    assert window.input_hint.text() == "Fetch failed" and not window.subtitles.isEnabled()
     assert not window.activity.cards
 
 
@@ -331,7 +360,7 @@ def test_mode_folder_and_playlist(window, controller, engine, tmp_path, monkeypa
     assert window.quality_label.text() == ("Quality" if video else "Format")
     assert window.audio_format.isVisible() != video
     assert window.quality.isEnabled() == video
-    assert window.subtitles.isVisible() == window.subtitles.isEnabled() == video
+    assert window.subtitles.isVisible() == video and not window.subtitles.isEnabled()
     assert (window.sponsor.findData(SponsorBlock.MARK) >= 0) == video
     opened = Mock(return_value=True)
     monkeypatch.setattr(QDesktopServices, "openUrl", opened)
@@ -342,7 +371,7 @@ def test_mode_folder_and_playlist(window, controller, engine, tmp_path, monkeypa
     assert controller.output_dir(other) == original
     window.source.setText("https://www.youtube.com/playlist?list=123")
     window.playlist.click()
-    assert not window.inspect_button.isEnabled()
+    assert not window.fetch_button.isEnabled()
     window.add_button.click()
     controller.set_output_dir(mode, tmp_path / "Next")
     wait_for(lambda: not controller.busy)
@@ -351,15 +380,19 @@ def test_mode_folder_and_playlist(window, controller, engine, tmp_path, monkeypa
 
 
 def test_file_input_batch_and_invalid_selections(window, engine, controller, tmp_path):
+    for raw in ("https://", "https:///path", f"{URL} {OTHER}"):
+        window.source.setText(raw)
+        assert not window.fetch_button.isEnabled()
     window.source.setText("invalid")
+    assert not window.fetch_button.isEnabled()
     window.add_button.click()
     wait_for(window.message.isVisible)
     assert "valid HTTP" in window.message.text()
     links = tmp_path / "input file.txt"
     links.write_text(f"# ignore\n{URL}\n{OTHER}\n", encoding="utf-8")
     window.source.setText(str(links))
-    window.inspect_button.click()
-    wait_for(lambda: "Inspect one video" in window.message.text())
+    assert not window.fetch_button.isEnabled()
+    window.fetch_button.click()
     engine.inspect.assert_not_called()
     window.playlist.click()
     window.add_button.click()
@@ -424,7 +457,7 @@ def test_inspection_cookie_retry_is_scoped_to_one_target(window, controller, mon
     monkeypatch.setattr("downlow.engine.inspect_video", inspect_video)
     monkeypatch.setattr("downlow.engine.run_download", run)
     window.source.setText(URL)
-    window.inspect_button.click()
+    window.fetch_button.click()
     wait_for(lambda: window.findChild(CookieDialog) is not None)
     dialog = window.findChild(CookieDialog)
     dialog.browser.setCurrentText("firefox")
@@ -664,7 +697,10 @@ def test_settings_browse_save_and_apply_to_inspected_video(window, controller, e
     page.rate_limit.setEditText("1.5M")
     page.container.setCurrentIndex(page.container.findData("mp4"))
     page.quality.setCurrentIndex(page.quality.findData(1080))
-    page.subtitles.setCurrentIndex(page.subtitles.findData("en"))
+    assert [page.subtitles.itemData(i) for i in range(page.subtitles.count())] == [
+        "off", "en_auto_fallback", "en_manual", "en_auto",
+    ]
+    page.subtitles.setCurrentIndex(page.subtitles.findData("en_auto_fallback"))
     page.sponsor.setCurrentIndex(page.sponsor.findData(SponsorBlock.SKIP.value))
     page.browser.setCurrentIndex(page.browser.findData("edge"))
     assert page.ui_scale.currentData() == "150"
@@ -679,7 +715,8 @@ def test_settings_browse_save_and_apply_to_inspected_video(window, controller, e
     assert settings.cookies == CookieSettings("edge", str(cookies))
     assert not video.exists() and not music.exists()
     assert window.folder.text() == str(video)
-    assert window.quality.currentData() == 1080 and window.subtitles.currentText() == "English"
+    assert window.quality.currentData() == 1080 and not window.subtitles.isEnabled()
+    assert window.subtitles.currentText() == "Default: English (Auto fallback)"
     assert window.sponsor.currentData() is SponsorBlock.SKIP
 
     @contextmanager
@@ -689,15 +726,17 @@ def test_settings_browse_save_and_apply_to_inspected_video(window, controller, e
 
     engine.inspect.side_effect = inspect
     window.source.setText(URL)
-    window.inspect_button.click()
+    window.fetch_button.click()
     wait_for(lambda: not controller.busy)
     assert window.quality.currentData() == 800  # The actual height for the 1080p label.
+    assert window.subtitles.currentData() == TRACKS[1]
     assert window.input_hint.text() == "The mountain • 雪"
     window.add_button.click()
     wait_for(lambda: not controller.busy)
     request = engine.download.call_args.args[0]
     assert request.rate_limit == "1.5M" and request.container == "mp4"
     assert request.quality == 800 and request.subtitles == (TRACKS[1],)
+    assert request.subtitle_preset == "off"
     assert request.destination == video and request.cookies == settings.cookies
     card, = window.activity.cards.values()
     assert card.title.text() == "The mountain • 雪" and card.url.text() == URL
@@ -750,7 +789,7 @@ def test_scale_draft_and_save_during_inspection(window, controller, engine, tmp_
 
     engine.inspect.side_effect = inspect
     window.source.setText(URL)
-    window.inspect_button.click()
+    window.fetch_button.click()
     try:
         wait_for(entered.is_set)
         page = window.settings_page
@@ -814,7 +853,7 @@ def test_audio_defaults_and_temporary_environment_override(controller, engine, t
     override = tmp_path / "session"
     monkeypatch.setenv("YT_MUSIC_DIR", str(override))
     saved = replace(controller.settings, default_mode="audio_both", default_quality=720,
-                    default_subtitles="en", default_sponsorblock="clean", rate_limit="250K")
+                    default_subtitles="en_auto_fallback", default_sponsorblock="clean", rate_limit="250K")
     controller.save_preferences(saved)
     wait_for(lambda: controller.preferences() == saved)
     view = MainWindow(controller)
@@ -828,7 +867,7 @@ def test_audio_defaults_and_temporary_environment_override(controller, engine, t
         request = engine.download.call_args.args[0]
         assert request.destination == override and request.rate_limit == "250K"
         assert request.mode is DownloadMode.AUDIO_MP3 and request.sponsorblock is SponsorBlock.NONE
-        assert request.quality is None and not request.subtitles
+        assert request.quality is None and not request.subtitles and request.subtitle_preset == "off"
         page = view.settings_page
         assert page.mode.currentText() == "Audio" and page.audio_format.currentText() == "MP3"
         page.audio_format.setCurrentText("Opus (Original)")
@@ -965,7 +1004,7 @@ def test_screen_sizing_and_minimum_layout(controller, app, monkeypatch):
         assert panel.height() <= initial  # Compact spacing recovers room for the queue.
         view._notice("Long error message " * 100)
         app.processEvents()
-        controls = (view.source, view.paste_button, view.inspect_button, view.add_button, view.mode,
+        controls = (view.source, view.paste_button, view.fetch_button, view.add_button, view.mode,
                     view.quality, view.subtitles, view.sponsor, view.playlist, view.folder,
                     view.browse_button, view.message)
         assert all(panel.rect().contains(item.geometry()) for item in controls)
@@ -1078,14 +1117,14 @@ def test_cancel_inspection_from_input_bar(window, engine, controller):
 
     engine.inspect.side_effect = inspect
     window.source.setText(URL)
-    window.inspect_button.click()
+    window.fetch_button.click()
     wait_for(entered.is_set)
-    assert window.inspect_button.text() == "Cancel"
-    window.inspect_button.click()
+    assert window.fetch_button.text() == "Cancel"
+    window.fetch_button.click()
     wait_for(lambda: not controller.busy)
     assert not window.activity.cards
-    assert window.input_hint.text() == "Inspection cancelled"
-    assert window.add_button.isEnabled() and window.inspect_button.text() == "Inspect"
+    assert window.input_hint.text() == "Fetch cancelled" and not window.subtitles.isEnabled()
+    assert window.add_button.isEnabled() and window.fetch_button.text() == "Fetch"
 
 
 def drop_urls(app, source, urls):
@@ -1135,7 +1174,8 @@ def test_late_file_read_cannot_start_a_stale_job(window, controller, engine, mon
     monkeypatch.setattr("downlow.gui.source.parse_targets", parse)
     window.source._reader.resolved.connect(lambda *args: seen.append(args), Qt.ConnectionType.QueuedConnection)
     window.source.setText("list.txt")
-    window.inspect_button.click()
+    assert not window.fetch_button.isEnabled()
+    window.add_button.click()
     try:
         wait_for(entered.is_set)
         if action == "edit":
@@ -1149,3 +1189,4 @@ def test_late_file_read_cannot_start_a_stale_job(window, controller, engine, mon
     wait_for(lambda: bool(seen))
     assert not controller.jobs
     engine.inspect.assert_not_called()
+    engine.download.assert_not_called()

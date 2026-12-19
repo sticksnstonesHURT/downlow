@@ -20,7 +20,7 @@ from .worker import CookiePrompt, InspectionRequest, InspectionResult, JobWorker
 
 class JobState(Enum):
     QUEUED = "Queued"
-    INSPECTING = "Inspecting"
+    INSPECTING = "Fetching"
     DOWNLOADING = "Downloading"
     POSTPROCESSING = "Post-processing"
     CANCELLING = "Cancelling"

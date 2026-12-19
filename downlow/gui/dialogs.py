@@ -6,11 +6,11 @@ from pathlib import Path
 from PySide6.QtCore import QSize, Qt, QThreadPool, QTimer
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
-    QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+    QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QLabel, QLineEdit,
     QPlainTextEdit, QVBoxLayout, QWidget,
 )
 
-from downlow import DownloadError, ErrorCode, SubtitleTrack
+from downlow import DownloadError, ErrorCode
 from downlow.config import VALID_BROWSERS
 
 from .controller import Job
@@ -126,38 +126,3 @@ class CookieDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
-
-
-class SubtitleDialog(QDialog):
-    def __init__(
-        self, tracks: tuple[SubtitleTrack, ...], selected: tuple[SubtitleTrack, ...],
-        parent: QWidget,
-    ):
-        super().__init__(parent)
-        self.setWindowTitle("Choose subtitles")
-        self.resize(410, 310)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(18, 18, 18, 18)
-        layout.setSpacing(12)
-        self.options = QListWidget()
-        self.options.setAccessibleName("Subtitle tracks")
-        for track in tracks:
-            kind = "Automatic" if track.is_auto else "Uploaded"
-            item = QListWidgetItem(f"{track.name} ({track.code})  ·  {kind}", self.options)
-            item.setData(Qt.ItemDataRole.UserRole, track)
-            item.setCheckState(Qt.CheckState.Checked if track in selected else Qt.CheckState.Unchecked)
-        layout.addWidget(QLabel("Select tracks to embed, or leave all unchecked to skip."))
-        layout.addWidget(self.options)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel | QDialogButtonBox.StandardButton.Ok)
-        buttons.button(QDialogButtonBox.StandardButton.Ok).setObjectName("primary")
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
-
-    def selection(self) -> tuple[SubtitleTrack, ...]:
-        tracks = []
-        for index in range(self.options.count()):
-            item = self.options.item(index)
-            if item.checkState() == Qt.CheckState.Checked:
-                tracks.append(item.data(Qt.ItemDataRole.UserRole))
-        return tuple(tracks)

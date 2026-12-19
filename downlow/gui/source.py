@@ -2,7 +2,7 @@
 from PySide6.QtCore import QMimeData, QObject, Qt, QThreadPool, QTimer, QUrl, Signal, Slot
 from PySide6.QtWidgets import QLineEdit
 
-from downlow import parse_targets
+from downlow import TargetKind, classify, parse_targets
 from downlow.targets import URL_PATTERN
 
 
@@ -21,13 +21,13 @@ class _Reader(QObject):
 class SourceInput(QLineEdit):
     feedback = Signal(str)
     failed = Signal(str)
-    submitted = Signal(tuple, bool)
+    submitted = Signal(tuple)
 
     def __init__(self):
         super().__init__()
         self.setAcceptDrops(True)
         self._token = 0
-        self._inspect: bool | None = None  # None means a preview of the link count.
+        self._submitting = False
         self._reader = _Reader()
         self._reader.resolved.connect(self._resolved, Qt.ConnectionType.QueuedConnection)
         self._preview = QTimer(self)
@@ -42,7 +42,17 @@ class SourceInput(QLineEdit):
 
     def cancel_submission(self) -> None:
         # A pending read can still populate the count after an options change.
-        self._inspect = None
+        self._submitting = False
+
+    def video_url(self) -> str | None:
+        """Only direct HTTP(S) links can be fetched. Never probe a path while typing."""
+        text = self.text().strip()
+        if not URL_PATTERN.fullmatch(text):
+            return None
+        url = QUrl(text, QUrl.ParsingMode.StrictMode)
+        if not url.isValid() or not url.host() or classify((text,)) is TargetKind.PLAYLIST:
+            return None
+        return text
 
     @Slot(str)
     def _changed(self, raw: str) -> None:
@@ -51,13 +61,13 @@ class SourceInput(QLineEdit):
         if raw.strip() and not URL_PATTERN.fullmatch(raw.strip()):
             self._preview.start()
 
-    def submit(self, *, inspect: bool) -> None:
-        self._read(inspect)
+    def submit(self) -> None:
+        self._read(submit=True)
 
-    def _read(self, inspect: bool | None = None) -> None:
-        # Re-read on submit. A links file can change after preview or inspection.
+    def _read(self, submit: bool = False) -> None:
+        # Re-read on submit. A links file can change after preview.
         self.invalidate()
-        self._inspect = inspect
+        self._submitting = submit
         raw = self.text().strip()
         if not raw or URL_PATTERN.fullmatch(raw):
             self._resolved(self._token, parse_targets(raw)[0], False, "")
@@ -71,16 +81,16 @@ class SourceInput(QLineEdit):
             return
         if from_file or len(urls) > 1:
             self.feedback.emit(f"{len(urls)} {'link' if len(urls) == 1 else 'links'} detected")
-        inspect, self._inspect = self._inspect, None
-        if inspect is None:
+        if not self._submitting:
             return
+        self._submitting = False
         if error:
             self.failed.emit(f"Could not read the links file. {error}")
         elif not urls:
             self.failed.emit("Enter a valid HTTP or HTTPS URL, or choose a file containing links.")
             self.setFocus()
         else:
-            self.submitted.emit(urls, inspect)
+            self.submitted.emit(urls)
 
     @staticmethod
     def _drop_text(data: QMimeData) -> str:

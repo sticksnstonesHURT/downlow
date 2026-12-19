@@ -19,7 +19,7 @@ _PATHS = {
     "folder": "M2 19V5a1 1 0 0 1 1-1h6l2 3h10a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1ZM2 10h20",
     "link": "M10 14l4-4M8 11l-3 3a4 4 0 0 0 5.7 5.7l3-3M16 13l3-3a4 4 0 0 0-5.7-5.7l-3 3",
     "paste": "M9 5H6a2 2 0 0 0-2 2v13a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1V7a2 2 0 0 0-2-2h-3M9 3h6v4H9zM9 12h6m-6 4h4",
-    "inspect": "M17 10a7 7 0 1 0-14 0 7 7 0 1 0 14 0ZM15 15l6 6",
+    "fetch": "M17 10a7 7 0 1 0-14 0 7 7 0 1 0 14 0ZM15 15l6 6",
     "plus": "M12 5v14M5 12h14",
     "check": "M5 12l4 4L19 6",
     "missing": "M12 5v9m0 4v1",
@@ -225,7 +225,7 @@ QLabel#metric, QLabel#size { color: #BCD0C4; font-size: %(small)dpx; }
 QLabel#size { color: #A7B2BF; }
 QLabel#percent { color: #78E48C; font-weight: 600; }
 QLabel#state { padding: 3px 8px; border-radius: 6px; font-size: %(caption)dpx; font-weight: 600; }
-QLineEdit, QComboBox, QPushButton, QListWidget, QPlainTextEdit {
+QLineEdit, QComboBox, QPushButton, QPlainTextEdit {
     background: #21262D; border: 1px solid #363E48; border-radius: 7px;
     padding: 0 %(padding)dpx; min-height: %(height)dpx;
 }
@@ -241,11 +241,6 @@ QPushButton#nav[compact="true"] { text-align: center; padding: 0; }
 QComboBox { padding-right: %(right)dpx; }
 QComboBox QLineEdit { border: none; padding: 0; background: transparent; }
 QComboBox::drop-down { width: %(dropdown)dpx; border: none; background: transparent; }
-QListWidget {
-    background: #21262D; color: #E6EDF3; selection-background-color: #255E36;
-    selection-color: #FFFFFF; outline: none;
-}
-QListWidget::item { padding: 7px; }
 QComboBox QAbstractItemView {
     background-color: #161B22; color: #C9D1D9; border: 1px solid #30363D;
     selection-background-color: #1F3A2C; selection-color: #FFFFFF;
@@ -276,11 +271,11 @@ QPushButton:disabled, QComboBox:disabled {
 }
 QPushButton#quiet:disabled { color: #64707D; }
 QCheckBox { spacing: 8px; }
-QCheckBox::indicator, QListWidget::indicator { width: %(indicator)dpx; height: %(indicator)dpx; }
-QCheckBox::indicator:unchecked, QListWidget::indicator:unchecked {
+QCheckBox::indicator { width: %(indicator)dpx; height: %(indicator)dpx; }
+QCheckBox::indicator:unchecked {
     background: #0D1117; border: 1px solid #667381; border-radius: 4px;
 }
-QCheckBox::indicator:unchecked:hover, QListWidget::indicator:unchecked:hover { border-color: #3FB950; }
+QCheckBox::indicator:unchecked:hover { border-color: #3FB950; }
 QScrollArea, QScrollArea > QWidget > QWidget { border: none; background: transparent; }
 QScrollBar:vertical { width: 8px; margin: 0; background: transparent; }
 QScrollBar::handle:vertical { min-height: 22px; background: #39434E; border-radius: 4px; }
