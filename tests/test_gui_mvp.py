@@ -215,6 +215,16 @@ def test_popup_consumes_click_and_returns_focus_to_combo(window, app):
     assert activated == [1] and combo.currentText() == "Audio"
     assert combo.hasFocus() and not window.folder.hasFocus()
 
+    # A press on the combo followed by a release in the popup is also a selection.
+    QTest.mousePress(combo, Qt.MouseButton.LeftButton)
+    wait_for(view.isVisible)
+    point = view.visualRect(combo.model().index(0, 0)).center()
+    QTest.mouseMove(viewport, point)
+    app.processEvents()
+    QTest.mouseRelease(viewport, Qt.MouseButton.LeftButton, pos=point)
+    wait_for(lambda: not view.window().isVisible())
+    assert activated == [1, 0] and combo.hasFocus()
+
 
 def test_fetch_off_thread_and_submit_choices(window, controller, engine, app, tmp_path):
     owner = threading.get_ident()
@@ -252,7 +262,14 @@ def test_fetch_off_thread_and_submit_choices(window, controller, engine, app, tm
     assert [window.subtitles.itemText(i) for i in range(window.subtitles.count())] == [
         "Off", "French (fr)", "English [Auto] (en-orig)", "Japanese [Auto] (ja)",
     ]
-    window.subtitles.setCurrentIndex(3)
+    tracks = window.subtitles.view()
+    for row in (2, 2, 3):  # Selecting the current option must also close the list.
+        QTest.mouseClick(window.subtitles, Qt.MouseButton.LeftButton)
+        wait_for(tracks.isVisible)
+        point = tracks.visualRect(tracks.model().index(row, 0)).center()
+        QTest.mouseClick(tracks.viewport(), Qt.MouseButton.LeftButton, pos=point)
+        wait_for(lambda: not tracks.window().isVisible())
+        assert window.subtitles.hasFocus() and window.subtitles.currentIndex() == row
     window.sponsor.setCurrentIndex(window.sponsor.findData(SponsorBlock.MARK))
     window.add_button.click()
     wait_for(lambda: not controller.busy)
@@ -980,6 +997,7 @@ def test_rail_and_scrollable_settings_at_compact_and_maximized_sizes(window, app
         assert abs(left_gap - right_gap) <= 1 and window.pages.width() <= round(1120 * window._scale)
         assert page.scroll.horizontalScrollBar().maximum() == 0
         assert page.ui_scale.isVisible() and page.save_button.isVisible()
+        assert page.subtitles.width() >= page.subtitles.sizeHint().width()
         bar = page.scroll.verticalScrollBar()
         assert (bar.maximum() > 0) == (height < 700)
         bar.setValue(bar.maximum())
@@ -1012,6 +1030,8 @@ def test_screen_sizing_and_minimum_layout(controller, app, monkeypatch):
                     view.browse_button, view.message)
         assert all(panel.rect().contains(item.geometry()) for item in controls)
         assert all(not a.geometry().intersects(b.geometry()) for a, b in combinations(controls, 2))
+        assert view.subtitles.geometry().left() == view.mode.geometry().left()
+        assert view.subtitles.geometry().right() == view.sponsor.geometry().right()
         assert panel.geometry().bottom() < view.activity.geometry().top()
     finally:
         view.close()

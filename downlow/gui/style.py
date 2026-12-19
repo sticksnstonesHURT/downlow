@@ -2,7 +2,7 @@
 import os
 from functools import lru_cache
 
-from PySide6.QtCore import QEvent, QPoint, Qt
+from PySide6.QtCore import QModelIndex, QPoint, Qt, Slot
 from PySide6.QtGui import QColor, QFontDatabase, QIcon, QPainter, QPalette, QPen, QPixmap, QPolygon
 from PySide6.QtWidgets import QApplication, QComboBox, QLabel, QListView, QPushButton, QSizePolicy, QWidget
 
@@ -89,20 +89,18 @@ class ComboBox(QComboBox):
         view = QListView(self)
         self.setView(view)
         view.setMouseTracking(True)
-        self._viewport = view.viewport()
-        self._pressed = False
-        for widget in (view, self._viewport):
+        for widget in (view, view.viewport()):
             widget.setAttribute(Qt.WidgetAttribute.WA_NoMousePropagation)
-        self._viewport.installEventFilter(self)
-        # Move the popup highlight without committing the combo's value.
         view.entered.connect(view.setCurrentIndex)
+        # Let Qt handle releases, including a drag that started on the combo.
+        # During Qt's opening guard a quick click can reach the list instead.
+        view.clicked.connect(self._list_clicked)
 
     def showPopup(self) -> None:
         popup = self.view().window()
         if popup.windowType() == Qt.WindowType.Popup:
             popup.setAttribute(Qt.WidgetAttribute.WA_NoMousePropagation)
             popup.setFixedWidth(self.width())
-        self._pressed = False
         self.setFocus(Qt.FocusReason.PopupFocusReason)
         super().showPopup()
 
@@ -112,37 +110,22 @@ class ComboBox(QComboBox):
         if opened:
             # Qt clears this flag on each new mouse event. Set it at dismissal.
             popup.setAttribute(Qt.WidgetAttribute.WA_NoMouseReplay)
-        self._pressed = False
         super().hidePopup()
+        if opened and popup.isVisible():
+            popup.hide()
         if opened and self.isVisible() and self.isEnabled():
             self.setFocus(Qt.FocusReason.PopupFocusReason)
 
-    def eventFilter(self, watched, event) -> bool:
-        kind = event.type()
-        if kind not in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick,
-                        QEvent.Type.MouseButtonRelease) or watched is not self._viewport:
-            return super().eventFilter(watched, event)
-        # Keep the entire click in the popup. Closing on press would expose the
-        # underlying input to the release, particularly on Wayland.
-        event.accept()
-        if event.button() != Qt.MouseButton.LeftButton:
-            return True
-        index = self.view().indexAt(event.position().toPoint())
+    @Slot(QModelIndex)
+    def _list_clicked(self, index: QModelIndex) -> None:
         flags = Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
-        selectable = index.isValid() and index.flags() & flags == flags
-        if kind != QEvent.Type.MouseButtonRelease:
-            self._pressed = selectable
-            if selectable:
-                self.view().setCurrentIndex(index)
-        elif self._pressed and selectable:
-            row = index.row()
-            self.hidePopup()
-            self.setCurrentIndex(row)
-            self.activated.emit(row)
-            self.textActivated.emit(self.currentText())
-        else:
-            self._pressed = False
-        return True
+        if not self.view().isVisible() or not index.isValid() or index.flags() & flags != flags:
+            return
+        row = index.row()
+        self.hidePopup()
+        self.setCurrentIndex(row)
+        self.activated.emit(row)
+        self.textActivated.emit(self.currentText())
 
     def paintEvent(self, event) -> None:
         super().paintEvent(event)
@@ -185,6 +168,7 @@ def apply_theme(window: QWidget, *, ui_scale: str) -> float:
         "small": 13, "caption": 12, "heading": 18, "title": 26, "brand": 21,
         "height": 38, "compact": 28, "padding": 11, "indicator": 16,
         "item": 7, "dropdown": 24, "right": 12,
+        "subtitle_height": 42, "subtitle_padding": 14, "subtitle_item": 10,
     }
     pixels = {name: round(value * scale) for name, value in sizes.items()}
     window.setStyleSheet(_STYLE % {**pixels, "body": font.pixelSize(), "mono": fixed.family()})
@@ -239,6 +223,8 @@ QPushButton#nav {
 QPushButton#nav:checked { background: #163223; color: #65D979; font-weight: 600; }
 QPushButton#nav[compact="true"] { text-align: center; padding: 0; }
 QComboBox { padding-right: %(right)dpx; }
+QComboBox#subtitles { min-height: %(subtitle_height)dpx; padding: 0 %(subtitle_padding)dpx; }
+QComboBox#subtitles:disabled { color: #AAB4BF; }
 QComboBox QLineEdit { border: none; padding: 0; background: transparent; }
 QComboBox::drop-down { width: %(dropdown)dpx; border: none; background: transparent; }
 QComboBox QAbstractItemView {
@@ -248,6 +234,9 @@ QComboBox QAbstractItemView {
 }
 QComboBox QAbstractItemView::item {
     background-color: #161B22; color: #C9D1D9; padding: %(item)dpx %(padding)dpx;
+}
+QComboBox#subtitles QAbstractItemView::item {
+    padding: %(subtitle_item)dpx %(subtitle_padding)dpx;
 }
 QComboBox QAbstractItemView::item:hover, QComboBox QAbstractItemView::item:selected {
     background-color: #1F3A2C; color: #FFFFFF;

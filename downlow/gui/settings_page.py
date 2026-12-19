@@ -116,11 +116,12 @@ class SettingsPage(QWidget):
         grid.setColumnStretch(1, 1)
         groups.addWidget(folders)
 
-        defaults, self.defaults = _group("Download defaults", "settings")
+        defaults, grid = _group("Download defaults", "settings")
         self.mode, self.audio_format = mode_choices("Default audio format")
         self.quality = _choice("Max quality", {None: "Best", **{n: f"{n}p" for n in QUALITIES}}, numeric=True)
         self.container = _choice("Container", {"mkv": "MKV (recommended)", "mp4": "MP4"})
         self.subtitles = _choice("Subtitles", SUBTITLE_LABELS)
+        self.subtitles.setObjectName("subtitles")
         self.subtitles.currentTextChanged.connect(self.subtitles.setToolTip)
         self.sponsor = _choice("SponsorBlock", {preset.value: text for preset, text in SPONSORS.items()})
         speeds = {s: s for s in ("250K", "500K", "1M", "2M", "5M")}
@@ -128,13 +129,20 @@ class SettingsPage(QWidget):
         self.rate_limit.setEditable(True)
         self.rate_limit.setInsertPolicy(ComboBox.InsertPolicy.NoInsert)
         self.rate_limit.setToolTip("Choose a preset or type a custom byte rate such as 1.5M.")
-        self._fields = []
-        for field in (self.mode, self.quality, self.container, self.subtitles, self.sponsor, self.rate_limit):
-            caption = label(field.accessibleName(), "field")
-            caption.setBuddy(field)
-            self._fields.append((caption, field))
-        self._columns = 0
-        self._arrange(3)
+        # Keep the long subtitle presets and audio format in the wider column.
+        grid.setColumnStretch(0, 43)
+        grid.setColumnStretch(1, 57)
+        for row, pair in enumerate((
+            (self.mode, self.quality), (self.container, self.subtitles), (self.rate_limit, self.sponsor),
+        )):
+            for col, field in enumerate(pair):
+                caption = label(field.accessibleName(), "field")
+                caption.setBuddy(field)
+                grid.addWidget(caption, 1 + 2 * row, col)
+                grid.addWidget(field, 2 + 2 * row, col)
+                if field is self.quality:
+                    self.quality_label = caption
+                    grid.addWidget(self.audio_format, 2 + 2 * row, col)
         self.mode.currentIndexChanged.connect(self._change_mode)
         groups.addWidget(defaults)
 
@@ -160,20 +168,6 @@ class SettingsPage(QWidget):
             field.textChanged.connect(self._edited)
         self.reload()
 
-    def _arrange(self, columns: int) -> None:
-        if self._columns == columns:
-            return
-        self._columns = columns
-        for i, (caption, field) in enumerate(self._fields):
-            row, col = divmod(i, columns)
-            self.defaults.addWidget(caption, 1 + 2 * row, col)
-            self.defaults.addWidget(field, 2 + 2 * row, col)
-            if field is self.quality:
-                self.quality_label = caption
-                self.defaults.addWidget(self.audio_format, 2 + 2 * row, col)
-        for i in range(3):
-            self.defaults.setColumnStretch(i, int(i < columns))
-
     @Slot()
     def _change_mode(self) -> None:
         video = self.mode.currentData() == "video"
@@ -188,11 +182,6 @@ class SettingsPage(QWidget):
         self.sponsor.model().item(mark).setEnabled(video)
         if not video and self.sponsor.currentIndex() == mark:
             self.sponsor.setCurrentIndex(0)
-
-    def resizeEvent(self, event) -> None:
-        super().resizeEvent(event)
-        if hasattr(self, "_columns"):
-            self._arrange(2 if self.width() < 710 * self._scale else 3)
 
     def _path_field(self, grid: QGridLayout, row: int, name: str, *, file: bool = False) -> QLineEdit:
         field = QLineEdit()
