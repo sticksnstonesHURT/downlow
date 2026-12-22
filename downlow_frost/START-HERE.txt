@@ -1,0 +1,49 @@
+DOWNLOW FROST
+=============
+
+Extract the entire archive into a writable folder. Keep bin and _internal
+beside Downlow-Frost. Double-click Downlow-Frost.exe on Windows. On Linux,
+run ./Downlow-Frost from the extracted directory in a desktop session.
+
+Paste media links, or drag in a text file containing one link per line.
+Each link gets its own row. Downloads run one at a time. Cancel or retry
+an individual row without affecting the others. Use Playlist for a single
+playlist link to keep all its items together.
+Choose a subtitle preset and click Download, or use Fetch to see the
+video's title, qualities and all available subtitle languages. Choose
+Audio for MP3 or original audio. The original codec depends on the source.
+
+Type or paste a folder path to override the video or music destination
+for this session. Reset clears both folder overrides and restores the
+saved download options. It keeps your link and queued downloads.
+
+In Settings, preview UI Scale and drag Frost from 0% (matte) to 100%
+(full glass). Save changes and Discard become available when you edit a
+setting. Saving keeps Settings open. Download preferences are shared in
+~/.yt-cli/config.json. Appearance lives in ~/.yt-cli/frost.ini.
+Leave browser cookies off unless you need them.
+
+Keep space for temporary media on your user profile drive. Frost cleans
+its staging cache after each job and checks for abandoned jobs at startup.
+Cancel keeps completed playlist items. Retry reuses the same queue row.
+
+Each item has one progress bar for the media streams and processing.
+Double-click a completed row or choose Folder to locate the download.
+Open plays a single file in your default media app.
+
+Frost draws its interface on your computer. No browser, local web service
+or separate Python installation is needed. Fetch and Download connect to
+the media provider. Use only media you are allowed to download.
+
+This is a local preview build. See VERSIONS.txt for the bundled tools,
+Python-LICENSE.txt for Python, and _internal/downlow_frost/fonts for the
+font licenses. The Qt and PySide6 libraries are dynamically loaded.
+
+Component sources and notices
+  https://www.qt.io/development/open-source-lgpl-obligations
+  https://code.qt.io/cgit/pyside/pyside-setup.git/
+  https://github.com/yt-dlp/yt-dlp
+  https://github.com/yt-dlp/FFmpeg-Builds
+  https://ffmpeg.org/
+  https://github.com/denoland/deno
+  https://pyinstaller.org/

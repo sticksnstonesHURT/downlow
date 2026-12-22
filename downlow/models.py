@@ -3,6 +3,8 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
+DEFAULT_UI_SCALE = "150"
+
 
 @dataclass(frozen=True, slots=True)
 class CookieSettings:
@@ -15,6 +17,13 @@ class Settings:
     video_dir: Path
     music_dir: Path
     cookies: CookieSettings
+    rate_limit: str = ""
+    container: str = "mkv"
+    default_mode: str = "video"
+    default_quality: int | None = None
+    default_subtitles: str = "off"
+    default_sponsorblock: str = "none"
+    ui_scale: str = DEFAULT_UI_SCALE
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,6 +65,9 @@ class DownloadRequest:
     subtitles: tuple[SubtitleTrack, ...] = ()
     sponsorblock: SponsorBlock = SponsorBlock.NONE
     cookies: CookieSettings = CookieSettings()
+    rate_limit: str = ""
+    container: str = "mkv"
+    subtitle_preset: str = "off"  # Use either a preset or exact tracks in subtitles.
 
     @property
     def single(self) -> bool:
@@ -72,7 +84,24 @@ class Resolution:
 @dataclass(frozen=True, slots=True)
 class VideoMetadata:
     resolutions: tuple[Resolution, ...]
-    subtitles: tuple[SubtitleTrack, ...]
+    subtitles: tuple[SubtitleTrack, ...] = ()  # Original, numbered CLI menu.
+    title: str = ""
+    subtitle_tracks: tuple[SubtitleTrack, ...] = ()
+
+    def preferred_subtitle(self, preset: str) -> SubtitleTrack | None:
+        """Resolve a default to one available English track, including regional and SDH variants."""
+        if preset == "off":
+            return None
+        automatic = None
+        for track in self.subtitle_tracks:
+            language = track.code.lower().replace("_", "-").partition("-")[0]
+            if language not in ("en", "eng"):
+                continue
+            if not track.is_auto and preset in ("en_manual", "en_auto_fallback"):
+                return track
+            if track.is_auto and automatic is None:
+                automatic = track
+        return automatic if preset in ("en_auto", "en_auto_fallback") else None
 
     def resolve_height(self, height: int | None) -> int | None:
         """Prefer an exact stream height over a YouTube display label."""

@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 import yt
-from downlow import tools
+from downlow import FileEvent, tools
 
 
 # ---------- CLI Flags & Startup ----------
@@ -161,15 +161,24 @@ def test_video_invalid_resolution_returns_one(isolated_config, fake_tools, feed_
     assert "ERROR: Invalid resolution." in capsys.readouterr().out
 
 
-def test_playlist_partial_failure_skips_cookie_retry(isolated_config, fake_tools, feed_inputs, monkeypatch, capsys):
+@pytest.mark.parametrize("saved", [False, True])
+def test_playlist_failure_skips_cookie_retry(isolated_config, fake_tools, feed_inputs, monkeypatch, capsys, saved):
+    def download(cmd, *, job_id, emit, **kwargs):
+        if saved:
+            emit(FileEvent(job_id, Path("done.m4a")))
+        return 1, "ERROR: HTTP Error 429"
+
     monkeypatch.setattr(sys, "argv", ["yt", "https://www.youtube.com/playlist?list=PL123"])
     feed_inputs(["2", "2", "0"])
-    monkeypatch.setattr("downlow.engine.run_download", MagicMock(return_value=(1, "ERROR: HTTP Error 429")))
+    monkeypatch.setattr("downlow.engine.run_download", download)
 
     with patch.object(yt, "prompt_cookie_retry") as mock_retry:
         assert yt.main() == 1
         mock_retry.assert_not_called()
-    assert "skipped/unavailable items" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert ("skipped/unavailable items" in output) is saved
+    if not saved:
+        assert "rate limiting" in output
 
 
 # ---------- Single-Video Inspector, Subtitles, Malformed JSON & Temp Cleanup ----------

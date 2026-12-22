@@ -1,6 +1,8 @@
 """Pure yt-dlp argument builders."""
+import re
 from pathlib import Path
 
+from .config import SUBTITLE_PRESETS, VIDEO_CONTAINERS, valid_rate_limit
 from .models import DownloadMode, DownloadRequest, SponsorBlock, SubtitleTrack, ToolSet
 from .progress import PROGRESS_ARGS
 from .targets import TargetKind, classify
@@ -26,6 +28,14 @@ def validate_options(request: DownloadRequest, tools: ToolSet) -> None:
         raise ValueError("Playlist mode requires one URL.")
     if not isinstance(request.mode, DownloadMode) or not isinstance(request.sponsorblock, SponsorBlock):
         raise ValueError("Invalid download mode or SponsorBlock preset.")
+    if not valid_rate_limit(request.rate_limit):
+        raise ValueError("Invalid speed limit.")
+    if request.container not in VIDEO_CONTAINERS:
+        raise ValueError("Invalid video container.")
+    if request.subtitle_preset not in SUBTITLE_PRESETS:
+        raise ValueError("Invalid subtitle preset.")
+    if request.subtitles and request.subtitle_preset != "off":
+        raise ValueError("Choose a subtitle preset or exact tracks, not both.")
     if request.mode is DownloadMode.VIDEO:
         if not tools.ffmpeg:
             raise FileNotFoundError("FFmpeg is required for video merging and embedding.")
@@ -34,10 +44,35 @@ def validate_options(request: DownloadRequest, tools: ToolSet) -> None:
     else:
         if not tools.ffmpeg and request.mode is not DownloadMode.AUDIO_ORIGINAL:
             raise FileNotFoundError("FFmpeg is required for MP3 conversion.")
-        if request.subtitles or request.quality is not None or request.sponsorblock is SponsorBlock.MARK:
+        if (request.subtitles or request.subtitle_preset != "off" or request.quality is not None
+                or request.sponsorblock is SponsorBlock.MARK):
             raise ValueError("Video options are unavailable for audio downloads.")
     if request.sponsorblock is not SponsorBlock.NONE and not tools.ffmpeg:
         raise FileNotFoundError("FFmpeg is required for SponsorBlock.")
+
+
+def _subtitle_args(request: DownloadRequest) -> list[str]:
+    if request.subtitles:
+        manual = any(not track.is_auto for track in request.subtitles)
+        automatic = any(track.is_auto for track in request.subtitles)
+        codes = dict.fromkeys(track.code for track in request.subtitles)
+        # --sub-langs takes comma-separated regular expressions, even for one track.
+        if any(not code or code in ("live_chat", "all") or code.startswith("-") or "," in code for code in codes):
+            raise ValueError("Invalid subtitle language code.")
+        languages = ",".join(re.escape(code).replace(r"\-", "-") for code in codes)
+    elif request.subtitle_preset != "off":
+        # With both sources enabled yt-dlp prefers manual subtitles for each language code.
+        manual = request.subtitle_preset != "en_auto"
+        automatic = request.subtitle_preset != "en_manual"
+        languages = "en.*,-live_chat"
+    else:
+        return []
+    args = []
+    if manual:
+        args.append("--write-subs")
+    if automatic:
+        args.append("--write-auto-subs")
+    return args + ["--embed-subs", "--sub-langs", languages, "--compat-options", "no-keep-subs"]
 
 
 def _media_args(request: DownloadRequest, tools: ToolSet) -> list[str]:
@@ -51,15 +86,8 @@ def _media_args(request: DownloadRequest, tools: ToolSet) -> list[str]:
 
     limit = f"[height<={request.quality}]" if request.quality else ""
     selector = f"bestvideo{limit}+bestaudio/best{limit}"
-    args = ["-f", selector, "--merge-output-format", "mkv", "--embed-thumbnail", "--embed-metadata"]
-    if request.subtitles:
-        if any(not sub.is_auto for sub in request.subtitles):
-            args.append("--write-subs")
-        if any(sub.is_auto for sub in request.subtitles):
-            args.append("--write-auto-subs")
-        codes = dict.fromkeys(sub.code for sub in request.subtitles)
-        args += ["--embed-subs", "--sub-langs", ",".join(codes), "--compat-options", "no-keep-subs"]
-    return args
+    args = ["-f", selector, "--merge-output-format", request.container, "--embed-thumbnail", "--embed-metadata"]
+    return args + _subtitle_args(request)
 
 
 def download_command(
@@ -70,7 +98,12 @@ def download_command(
 ) -> list[str]:
     validate_options(request, tools)
     assert tools.yt_dlp
-    args = [tools.yt_dlp, "--socket-timeout", "30", *PROGRESS_ARGS]
+    args = [
+        tools.yt_dlp, "--socket-timeout", "30", "--continue", "--retries", "10",
+        "--fragment-retries", "10", *PROGRESS_ARGS,
+    ]
+    if request.rate_limit:
+        args += ["--limit-rate", request.rate_limit]
     name = "%(title).150B.%(ext)s"
     if request.playlist:
         template = request.destination / "%(playlist_title)s" / ("%(playlist_index)02d - " + name)
