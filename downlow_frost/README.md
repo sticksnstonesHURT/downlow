@@ -1,0 +1,75 @@
+# Downlow Frost
+
+Frost is a separate native PySide6 desktop interface for Downlow. It uses the existing download engine and queue. The application draws the glass, lighting, grid, icons, and transfer effects locally with Qt. The desktop builds contain no web view or browser server.
+
+![Smoked Quartz Glass downloads preview](preview/downloads.png)
+
+The preview shows sample jobs to illustrate the different row states. The app starts with an empty queue. [View the inline settings page](preview/settings.png).
+
+## Run the desktop build
+
+These local preview builds are in `downlow_frost/dist/`. Build output is ignored by Git. Each archive contains the app, Python runtime, Qt libraries, fonts and the four verified tools. Keep the entire extracted folder together.
+
+| Platform | Archive | Launch |
+| --- | --- | --- |
+| Windows 11 ARM64 | `Downlow-Frost-windows-arm64.zip` | Copy the ZIP to a local Windows folder, choose Extract All, then open `Downlow-Frost\Downlow-Frost.exe`. |
+| Ubuntu 24.04 ARM64, Wayland, X11 or WSLg | `Downlow-Frost-linux-arm64.tar.gz` | Extract on the Linux filesystem and run `./Downlow-Frost/Downlow-Frost`. |
+
+From the repository root on WSLg, use a fresh destination directory.
+
+```sh
+cd downlow_frost/dist
+sha256sum -c SHA256SUMS
+tar -xzf Downlow-Frost-linux-arm64.tar.gz
+./Downlow-Frost/Downlow-Frost
+```
+
+The Windows preview is unsigned. Check the ZIP against `SHA256SUMS` using `Get-FileHash .\Downlow-Frost-windows-arm64.zip` in PowerShell. The Windows GUI executable opens without a console. The app needs a graphical desktop. On Linux it prefers Wayland when available and respects an explicit `QT_QPA_PLATFORM`.
+
+## Use Frost
+
+- Paste a URL, drop URLs or a text file, or use a batch path. Press Enter or **Download** to queue with the current options. Choose **Playlist** for one playlist URL.
+- In **Video**, choose **Off** or an English subtitle preset before downloading. **Fetch** previews a single video's title and resolutions and lists all available subtitle tracks. It selects the best match for your current preset. Switch to **Audio** for MP3 or the original audio codec.
+- Edit the output folder directly or use **Browse**. Video and music keep separate session paths, even when you save new defaults in **Settings**. **Reset** clears both session paths and restores the saved options without changing the URL, queued downloads or config file.
+- In **Settings**, preview **UI Scale** and drag **Frost** from 0% (matte) to 100% (full glass). Use the arrow keys for fine adjustments or Home and End for the limits. **Save changes** and **Discard** activate when a setting changes. Saving keeps Settings open.
+- **Unlimited** allows up to four concurrent fragment requests for supported HLS and DASH streams. A custom speed limit leaves yt-dlp's fragment count unchanged. A direct HTTPS stream still downloads as one stream.
+- Progress covers the media streams and processing together. Each playlist item starts a fresh percentage. Double-click a completed row or choose **Folder** to select its first file in Explorer or a compatible Linux file manager. On desktops without file selection, Frost opens the parent directory.
+- Frost uses Smoked Quartz Glass and starts at 65%. Earlier themes migrate automatically. The previous Subtle, Balanced and Deep levels migrate to 25%, 65% and 100% in `frost.ini`.
+- **Retry** runs the original request in the same row. Completed playlist items stay in the output folder when you cancel.
+- Qt paints the light pools, grain, bevels and transfer sheen on every platform. The glass works without desktop transparency. Windows 11 can also apply a dark native title bar and a system backdrop. Motion stops when the corresponding work ends or the page is hidden.
+
+Shared download preferences are read from `~/.yt-cli/config.json`. Saving download preferences here also affects the existing GUI and CLI. Frost stores its appearance and preferred audio format separately in `~/.yt-cli/frost.ini`. Workspace zoom starts at 100% on top of native OS scaling. The original GUI's `ui_scale` is preserved.
+
+### Temporary storage
+
+Allow space for downloads and merging on the drive containing `%LOCALAPPDATA%\Downlow-Frost\staging` (Windows) or `~/.cache/downlow-frost/staging` (Linux). Each job uses a private directory. Frost removes it after the tools exit and checks for abandoned jobs at the next launch. Active jobs in other Frost windows keep their directories.
+
+Frost ignores external yt-dlp configuration files during downloads to keep intermediates in this cache. For populated folders or transfers between drives, Frost handles the final handoff itself so yt-dlp cannot reprocess existing files in place. A matching filename is preserved. Retrying a playlist can download earlier items into the cache again.
+
+## Run or rebuild from source
+
+Run commands from the repository root with the virtual environment activated. Keep this directory beside the original `downlow/` Python package. Source runs use Downlow's normal tool discovery in `bin/` and on `PATH`.
+
+```sh
+python -m pip install -r requirements-gui.txt
+python -B -m downlow_frost
+```
+
+The native modules used by Frost also work with just `PySide6-Essentials==6.12.1` and its matching Shiboken runtime. This is the smaller Qt dependency used for the Windows ARM64 preview.
+
+To build a portable archive, use Python 3.12 for the destination operating system and CPU. The build calls PyInstaller and the existing checksum-enforcing `scripts/fetch_tools.py` with the matching target. It checks the packaged app before archiving it. Windows builds require a GUI bootloader. Linux builders need the Qt Wayland and XCB libraries, including `libxcb-cursor0`, `libxcb-icccm4`, `libxcb-keysyms1`, `libxkbcommon-x11-0` and `libsm6` on Ubuntu. The build checks both platform plugins with `ldd`.
+
+```sh
+python -m pip install -r requirements-dev.txt -r requirements-build.txt
+python -B -m pytest -p no:cacheprovider downlow_frost/tests
+python -B scripts/validate_manifest.py --check-requirements --require-checksums
+python -B -m downlow_frost.build
+```
+
+Append `--check-desktop --check-output desktop.json` to the executable or source launch command for a short startup check. It uses a temporary profile, compares the rendered panel at both Frost limits, checks all three font families and tool discovery, and exits. It does not contact a media provider. Exit code 0 means success. The optional JSON report works without a terminal.
+
+The preview archives are for local testing. Review redistribution notices for the bundled runtime and media tools and arrange release signing before public distribution. Tool versions and upstream asset hashes are recorded in `VERSIONS.txt` inside each build.
+
+## Bundled fonts
+
+The [Oswald](https://github.com/google/fonts/tree/main/ofl/oswald), [Roboto](https://github.com/google/fonts/tree/main/ofl/roboto) and [JetBrains Mono](https://github.com/google/fonts/tree/main/ofl/jetbrainsmono) files are included locally with their respective SIL Open Font License texts in `fonts/`.
