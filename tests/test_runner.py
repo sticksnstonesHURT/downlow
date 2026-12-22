@@ -1,10 +1,12 @@
 """Exercise real child processes without a network connection or external tools."""
 import os
+import runpy
 import subprocess
 import sys
 import threading
 import time
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -15,6 +17,27 @@ from downlow.models import CookieSettings, ToolSet
 
 def python(code: str) -> list[str]:
     return [sys.executable, "-u", "-c", code]
+
+
+def test_windows_flags_follow_console_attachment(monkeypatch):
+    # Exercise both launch modes on every host without loading a foreign DLL.
+    kernel = Mock()
+    monkeypatch.setattr("ctypes.WinDLL", Mock(return_value=kernel), raising=False)
+    monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
+    monkeypatch.setattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200, raising=False)
+    windows = runpy.run_path(str(Path(runner.__file__).with_name("_windows.py")))
+    kernel.GetConsoleWindow.return_value = 123
+    assert windows["WindowsJob"]().flags == 0x204
+    kernel.GetConsoleWindow.return_value = None
+    assert windows["WindowsJob"]().flags == 0x08000204
+
+
+def test_bad_cookie_row_never_reaches_live_or_captured_stderr():
+    lines = []
+    code = "import sys; print('WARNING: skipping cookie file entry: OMITTED', file=sys.stderr)"
+    result = runner.run_process(python(code), on_line=lambda line, _: lines.append(line))
+    assert result.stderr == "".join(lines)
+    assert "[redacted]" in result.stderr and "OMITTED" not in result.stderr
 
 
 def test_drain_both_streams_and_bound_capture():

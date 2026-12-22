@@ -1,6 +1,6 @@
 # Downlow Frost
 
-Frost is a separate native PySide6 desktop interface for Downlow. It uses the existing download engine and queue. The application draws the glass, lighting, grid, icons, and transfer effects locally with Qt. The desktop builds contain no web view or browser server.
+Frost is Downlow's native PySide6 desktop interface. It shares the CLI's download engine and uses a serial queue. Qt draws the glass, lighting, grid, icons and transfer effects locally.
 
 ![Smoked Quartz Glass downloads preview](preview/downloads.png)
 
@@ -28,7 +28,8 @@ The Windows preview is unsigned. Check the ZIP against `SHA256SUMS` using `Get-F
 
 ## Use Frost
 
-- Paste a URL, drop URLs or a text file, or use a batch path. Press Enter or **Download** to queue with the current options. Choose **Playlist** for one playlist URL.
+- Paste URLs, drop URLs or a UTF-8 text file, or enter a batch path. Use one link per line in a file. Blank lines and lines beginning with `#` are ignored. Press Enter or **Download** to queue one row per link with the current options. Rows run one at a time. Cancel and retry affect only the selected row.
+- Choose **Playlist** for a single playlist URL. It stays in one row. If some items fail, **Partial** shows how many files were saved. **Failed** means no file was saved.
 - In **Video**, choose **Off** or an English subtitle preset before downloading. **Fetch** previews a single video's title and resolutions and lists all available subtitle tracks. It selects the best match for your current preset. Switch to **Audio** for MP3 or the original audio codec.
 - Edit the output folder directly or use **Browse**. Video and music keep separate session paths, even when you save new defaults in **Settings**. **Reset** clears both session paths and restores the saved options without changing the URL, queued downloads or config file.
 - In **Settings**, preview **UI Scale** and drag **Frost** from 0% (matte) to 100% (full glass). Use the arrow keys for fine adjustments or Home and End for the limits. **Save changes** and **Discard** activate when a setting changes. Saving keeps Settings open.
@@ -38,7 +39,7 @@ The Windows preview is unsigned. Check the ZIP against `SHA256SUMS` using `Get-F
 - **Retry** runs the original request in the same row. Completed playlist items stay in the output folder when you cancel.
 - Qt paints the light pools, grain, bevels and transfer sheen on every platform. The glass works without desktop transparency. Windows 11 can also apply a dark native title bar and a system backdrop. Motion stops when the corresponding work ends or the page is hidden.
 
-Shared download preferences are read from `~/.yt-cli/config.json`. Saving download preferences here also affects the existing GUI and CLI. Frost stores its appearance and preferred audio format separately in `~/.yt-cli/frost.ini`. Workspace zoom starts at 100% on top of native OS scaling. The original GUI's `ui_scale` is preserved.
+Frost and the CLI share download preferences in `~/.yt-cli/config.json`. A configured cookie file takes precedence over browser cookies when the file exists. Each operation uses a disposable copy of the export. Frost stores its appearance and preferred audio format in `~/.yt-cli/frost.ini`. Workspace zoom starts at 100% on top of native OS scaling. The legacy `ui_scale` key is preserved for compatibility.
 
 ### Temporary storage
 
@@ -48,20 +49,20 @@ Frost ignores external yt-dlp configuration files during downloads to keep inter
 
 ## Run or rebuild from source
 
-Run commands from the repository root with the virtual environment activated. Keep this directory beside the original `downlow/` Python package. Source runs use Downlow's normal tool discovery in `bin/` and on `PATH`.
+Run commands from the repository root with the virtual environment activated. Source runs use Downlow's normal tool discovery in `bin/` and on `PATH`.
 
 ```sh
 python -m pip install -r requirements-gui.txt
-python -B -m downlow_frost
+python -B -m downlow.gui
 ```
 
-The native modules used by Frost also work with just `PySide6-Essentials==6.12.1` and its matching Shiboken runtime. This is the smaller Qt dependency used for the Windows ARM64 preview.
+`python -m downlow_frost` starts the same application. The native modules used by Frost also work with just `PySide6-Essentials==6.12.1` and its matching Shiboken runtime. This is the smaller Qt dependency used for the Windows ARM64 preview.
 
-To build a portable archive, use Python 3.12 for the destination operating system and CPU. The build calls PyInstaller and the existing checksum-enforcing `scripts/fetch_tools.py` with the matching target. It checks the packaged app before archiving it. Windows builds require a GUI bootloader. Linux builders need the Qt Wayland and XCB libraries, including `libxcb-cursor0`, `libxcb-icccm4`, `libxcb-keysyms1`, `libxkbcommon-x11-0` and `libsm6` on Ubuntu. The build checks both platform plugins with `ldd`.
+Build natively with Python 3.12 on Windows or Linux. AMD64 and x86_64 produce `x64` archives. ARM64 and AArch64 produce `arm64` archives. The build uses PyInstaller and the existing checksum-enforcing `scripts/fetch_tools.py` with the matching target. It checks the architecture of the application and all four tools before starting the packaged app. Windows builds require a GUI bootloader. Linux builders need the Qt Wayland and XCB libraries, including `libxcb-cursor0`, `libxcb-icccm4`, `libxcb-keysyms1`, `libxkbcommon-x11-0` and `libsm6` on Ubuntu. The build checks both platform plugins with `ldd`.
 
 ```sh
 python -m pip install -r requirements-dev.txt -r requirements-build.txt
-python -B -m pytest -p no:cacheprovider downlow_frost/tests
+python -B -m pytest -p no:cacheprovider
 python -B scripts/validate_manifest.py --check-requirements --require-checksums
 python -B -m downlow_frost.build
 ```

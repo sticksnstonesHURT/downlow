@@ -1,4 +1,4 @@
-"""Focused native tests for the separate Frost workspace, without network access."""
+"""Focused native tests for the Frost desktop app, without network access."""
 import json
 import os
 from contextlib import contextmanager
@@ -13,8 +13,8 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6")
 
-from PySide6.QtCore import QEvent, QObject, QPoint, QSettings, Qt, QTimer
-from PySide6.QtGui import QFontDatabase
+from PySide6.QtCore import QEvent, QMimeData, QObject, QPoint, QPointF, QSettings, Qt, QTimer, QUrl
+from PySide6.QtGui import QDragEnterEvent, QDropEvent, QFontDatabase
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
@@ -24,12 +24,11 @@ from downlow import (
     ErrorCode, Inspection, ProgressEvent, SponsorBlock, StartedEvent, SubtitleTrack, ToolSet, VideoMetadata,
 )
 from downlow.commands import download_command
-from downlow.config import get_cookie_args, resolve_cookies
 from downlow.gui.controller import Job, JobState, QueueController
-from downlow.gui.dialogs import DetailsDialog
 from downlow.models import CookieSettings, Resolution
 from downlow_frost import __main__ as entry
 from downlow_frost import build, native
+from downlow_frost.dialogs import DetailsDialog
 from downlow_frost.progress import ProgressReader, StreamProgress, TransferMeter
 from downlow_frost.theme import Appearance, grain_tile, prepare_application
 from downlow_frost.window import FrostWindow
@@ -213,17 +212,43 @@ def test_check_output_needs_no_console(tmp_path, monkeypatch):
     assert entry._report({"ok": True}, tmp_path / "missing" / "check.json") == 1
 
 
+@pytest.mark.parametrize("platform,reported,cpu", [
+    ("linux", "x86_64", "x64"), ("linux", "aarch64", "arm64"),
+    ("win32", "AMD64", "x64"), ("win32", "ARM64", "arm64"),
+])
+def test_native_architecture_and_mismatched_tools(tmp_path, monkeypatch, platform, reported, cpu):
+    monkeypatch.setattr(build, "sys", SimpleNamespace(platform=platform))
+    monkeypatch.setattr(build.platform, "machine", lambda: reported)
+    system = "windows" if platform == "win32" else "linux"
+    target = build.target_name()
+    assert target == f"{system}-{cpu}"
+    exe = tmp_path / "tool"
+    data = bytearray(256)
+    if system == "linux":
+        data[:6] = b"\x7fELF\x02\x01"
+        data[18:20] = (62 if cpu == "x64" else 183).to_bytes(2, "little")
+    else:
+        data[:2], data[60], data[128:132], data[152:154] = b"MZ", 128, b"PE\0\0", b"\x0b\x02"
+        data[132:134] = (0x8664 if cpu == "x64" else 0xAA64).to_bytes(2, "little")
+        data[220] = 3
+    exe.write_bytes(data)
+    build.check_binary(exe, target)
+    with pytest.raises(RuntimeError, match="tool"):
+        build.check_binary(exe, system + ("-arm64" if cpu == "x64" else "-x64"))
+
+
 def test_windows_gui_subsystem_required(tmp_path):
     exe = tmp_path / "Downlow-Frost.exe"
     data = bytearray(256)
     data[:2], data[60], data[128:132], data[152:154] = b"MZ", 128, b"PE\0\0", b"\x0b\x02"
+    data[132:134] = (0x8664).to_bytes(2, "little")
     data[128 + 24 + 68] = 3
     exe.write_bytes(data)
     with pytest.raises(RuntimeError, match="GUI subsystem"):
-        build.check_windows_gui(exe)
+        build.check_binary(exe, "windows-x64", gui=True)
     data[128 + 24 + 68] = 2
     exe.write_bytes(data)
-    build.check_windows_gui(exe)
+    build.check_binary(exe, "windows-x64", gui=True)
 
 
 def test_linux_build_checks_both_native_backends(tmp_path, monkeypatch):
@@ -253,18 +278,14 @@ def test_freeze_uses_native_bootloader(system, tmp_path, monkeypatch):
     assert "--hide-console" not in args
 
 
-def test_frost_child_flags_preserve_process_tree(monkeypatch):
-    import sys
-
-    job = SimpleNamespace(flags=0x204)
-    monkeypatch.setitem(sys.modules, "downlow._windows", SimpleNamespace(WindowsJob=job))
+def test_frost_engine_does_not_change_cli_defaults(monkeypatch):
     monkeypatch.setattr(native, "sys", SimpleNamespace(platform="win32"))
-    monkeypatch.setattr(native, "subprocess", SimpleNamespace(CREATE_NO_WINDOW=0x08000000))
-    monkeypatch.setattr(native.engine, "run_download", None)
-    monkeypatch.setattr(native.metadata, "run_process", None)
-    native.configure_downloads()
-    assert native.engine.run_download is native.run_staged_download
-    assert job.flags == 0x08000204
+    tools = ToolSet("yt-dlp", "ffmpeg")
+    frost = native.create_engine(tools)
+    assert frost.download_runner is native.run_staged_download
+    assert frost.inspection_options == ("--ignore-config", "--file-access-retries", "10")
+    assert DownloadEngine(tools).download_runner is None
+    assert DownloadEngine(tools).inspection_options == ()
 
 
 def test_fragment_concurrency_only_when_unlimited(tmp_path):
@@ -284,47 +305,23 @@ def test_fragment_concurrency_only_when_unlimited(tmp_path):
         assert args.count("--concurrent-fragments") == explicit.count("--concurrent-fragments")
 
 
-def test_cookie_export_is_private_and_not_rewritten(tmp_path, monkeypatch):
-    source = tmp_path / "empty.txt"
-    source.touch()
-    monkeypatch.setattr(native, "staging_root", lambda: tmp_path / "stage")
-    jars = []
-
-    def process(args, **kwargs):
-        assert "--ignore-config" in args and "--cookies-from-browser" not in args
-        jar = Path(args[args.index("--cookies") + 1])
-        assert jar.is_file() and not jar.samefile(source)
-        jars.append(jar)
-        jar.write_text("changed by downloader")
-        if "on_line" in kwargs:
-            kwargs["on_line"]("malformed export row omitted", True)
-        return SimpleNamespace(returncode=1, stderr="Invalid Netscape format")
-
-    monkeypatch.setattr(native.runner, "run_process", process)
-    options = get_cookie_args(resolve_cookies(CookieSettings("firefox", str(source))))
-    with pytest.raises(native.metadata.MetadataError, match="cookie file"):
-        native._run_inspection(["yt-dlp", *options])
-    events = []
-    native.run_staged_download(
-        ["yt-dlp", *options, "-o", str(tmp_path / "out" / "%(title)s.%(ext)s")],
-        job_id="private", emit=events.append,
-    )
-    assert source.stat().st_size == 0 and len(jars) == 2 and not any(jar.exists() for jar in jars)
-    details = [e.text for e in events if isinstance(e, DiagnosticEvent)]
-    assert len(details) == 1 and "cookie file" in details[0] and "malformed export row" not in details[0]
-
-
-def test_watch_later_failure_and_partial_file_count(window, tmp_path):
+def test_watch_later_failure_and_partial_file_count(window, tmp_path, monkeypatch):
     req = DownloadRequest(("https://www.youtube.com/playlist?list=WL",), tmp_path, playlist=True)
-    message = native._failure_hint(["yt-dlp", req.targets[0]], "This playlist does not exist.")
-    error = DownloadError(ErrorCode.DOWNLOAD_FAILED, "Download failed", 1)
+
+    def run(cmd, *, job_id, emit, **kwargs):
+        if job_id == "some":
+            emit(FileEvent(job_id, tmp_path / "done.mp4"))
+        return 1, "ERROR: This playlist does not exist."
+
+    monkeypatch.setattr("downlow.engine.run_download", run)
+    controller = window.controller
     queue = window.downloads.queue
-    for key, paths, state in (("empty", (), "Failed"), ("some", (tmp_path / "done.mp4",), "Partial")):
-        result = DownloadResult(DownloadStatus.PARTIAL, 1, error, paths)
-        queue.refresh(Job(key, req, JobState.PARTIAL, error=error, result=result, warning=message))
+    for key, state in (("empty", "Failed"), ("some", "Partial")):
+        controller.jobs[key] = Job(key, req)
+        DownloadEngine(controller.tools).download(req, job_id=key, emit=controller._on_event)
         text = queue.rows[key].telemetry.accessibleName()
-        assert state in text and "sign-in" in text
-        assert ("1 file saved" in text) == bool(paths)
+        assert state in text and "sign-in" in text.lower()
+        assert ("1 file saved" in text) == (key == "some")
     assert queue.summary.text() == "2 TASKS · 1 PARTIAL · 1 FAILED"
 
 
@@ -349,7 +346,6 @@ def test_windows_paths_retries_and_relative_playlist_template(tmp_path, monkeypa
 def test_staged_engine_cleanup_and_final_paths(tmp_path, monkeypatch, outcome):
     cache, output = tmp_path / "staging", tmp_path / "Videos"
     monkeypatch.setattr(native, "staging_root", lambda: cache)
-    monkeypatch.setattr(native.engine, "run_download", native.run_staged_download)
     playlist = outcome == "playlist-cancel"
     relative = Path("Set/01 - Clip.mkv" if playlist else "Clip.mkv")
     final = output / relative
@@ -381,7 +377,7 @@ def test_staged_engine_cleanup_and_final_paths(tmp_path, monkeypatch, outcome):
 
     monkeypatch.setattr(native.runner, "run_process", process)
     request = DownloadRequest(("https://example.org/media",), output, playlist=playlist)
-    engine = DownloadEngine(ToolSet("yt-dlp", "ffmpeg"))
+    engine = native.create_engine(ToolSet("yt-dlp", "ffmpeg"))
     result = engine.download(request, emit=events.append, cancel=Event())
     status = {"finished": DownloadStatus.SUCCESS, "failed": DownloadStatus.FAILED}
     assert result.status is status.get(outcome, DownloadStatus.CANCELLED)
@@ -427,6 +423,104 @@ def test_cleanup_retries_transient_locks(tmp_path, monkeypatch):
     monkeypatch.setattr(native, "sleep", lambda delay: None)
     native._remove_stage(stage)
     assert attempts == [stage] * 5 and not stage.exists()
+
+
+def drop_links(field, urls):
+    data = QMimeData()
+    data.setUrls(urls)
+    args = (Qt.DropAction.CopyAction, data, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+    for event in (QDragEnterEvent(QPointF(4, 4), *args), QDropEvent(QPointF(4, 4), *args)):
+        QApplication.sendEvent(field, event)
+        assert event.isAccepted()
+
+
+@pytest.mark.parametrize("entry_method", ["file", "paste", "drop"])
+def test_batches_are_serial_independent_rows(window, tmp_path, monkeypatch, entry_method):
+    d, controller = window.downloads, window.controller
+    controller.engine = native.create_engine(controller.tools)
+    root, out = tmp_path / "stage", tmp_path / "output"
+    urls = [f"https://example.org/{key}" for key in ("first", "missing", "third")]
+    calls, stages = [], []
+    monkeypatch.setattr(native, "staging_root", lambda: root)
+
+    def run(args, *, cancel, on_line):
+        paths = dict(args[i + 1].split(":", 1) for i, arg in enumerate(args) if arg == "-P")
+        stage = Path(paths["temp"])
+        assert [p for p in root.iterdir() if p.is_dir()] == [stage]
+        assert "--no-playlist" in args and "--no-abort-on-error" not in args
+        stages.append(stage)
+        url = args[-1]
+        calls.append(url)
+        (stage / "download.part").touch()
+        if url == urls[1] and calls.count(url) == 1:
+            return SimpleNamespace(returncode=1, stderr="ERROR: Video unavailable")
+        path = Path(paths["home"]) / (url.split("/")[-1] + ".mp4")
+        path.write_bytes(b"finished")
+        on_line("__DOWNLOW__postprocess|finished|MoveFiles|" + json.dumps(str(path)), False)
+        return SimpleNamespace(returncode=0, stderr="")
+
+    monkeypatch.setattr(native.runner, "run_process", run)
+    d.folder.setText(str(out))
+    d.quality.setCurrentIndex(d.quality.findData(720))
+    lines = "\r\n".join(["# ignore https://example.org/comment", "", *[f"  {u}  " for u in urls]])
+    if entry_method == "file":
+        batch = tmp_path / "Batch with spaces.txt"
+        batch.write_text(lines, encoding="utf-8", newline="")
+        drop_links(d.source, [QUrl.fromLocalFile(str(batch))])
+    elif entry_method == "paste":
+        clipboard = SimpleNamespace(text=lambda: lines)
+        monkeypatch.setattr("downlow_frost.downloads.QGuiApplication", SimpleNamespace(clipboard=lambda: clipboard))
+        d.source.paste.click()
+    else:
+        drop_links(d.source, [QUrl(url) for url in urls])
+    wait_for(lambda: d.hint.text() == "3 links detected")
+    d.download.click()
+    wait_for(lambda: len(d.queue.rows) == 3 and not controller.busy)
+    rows = list(d.queue.rows.values())
+    assert calls == urls and len(set(stages)) == 3
+    assert [r.job.request.targets for r in rows] == [(url,) for url in urls]
+    assert all(r.job.request.destination == out and r.job.request.quality == 720 for r in rows)
+    assert [r.job.state for r in rows] == [JobState.COMPLETED, JobState.FAILED, JobState.COMPLETED]
+    assert d.queue.summary.text() == "3 TASKS · 2 COMPLETED · 1 FAILED"
+    assert sorted(p.name for p in out.iterdir()) == ["first.mp4", "third.mp4"]
+    assert not list(root.iterdir())
+    first, failed, last = rows
+    previous = first.job, last.job
+    failed.retry.click()
+    wait_for(lambda: not controller.busy)
+    assert calls == [*urls, urls[1]]
+    assert list(d.queue.rows.values()) == rows and list(controller.jobs.values()) == [r.job for r in rows]
+    assert first.job is previous[0] and last.job is previous[1]
+    assert all(r.job.state is JobState.COMPLETED and r.meter.percent == 100 for r in rows)
+    assert sorted(p.name for p in out.iterdir()) == ["first.mp4", "missing.mp4", "third.mp4"]
+    assert not list(root.iterdir())
+
+
+@pytest.mark.parametrize("unreadable", [False, True])
+def test_empty_or_unreadable_batch_notifies_without_queuing(window, tmp_path, unreadable):
+    d = window.downloads
+    batch = tmp_path / "empty.txt"
+    batch.write_bytes(b"\xff\xfe" if unreadable else b"# https://example.org/comment\n\n invalid\nhttps://\n")
+    drop_links(d.source, [QUrl.fromLocalFile(str(batch))])
+    d.download.click()
+    wait_for(window.toast.isVisible)
+    expected = "Could not read" if unreadable else "no valid HTTP"
+    assert expected in window.toast.message.text()
+    assert not d.queue.rows and not window.controller.jobs
+
+
+@pytest.mark.parametrize("count", [1, 2])
+def test_each_playlist_stays_in_one_row(window, count):
+    d = window.downloads
+    urls = [f"https://www.youtube.com/playlist?list=PL{i}" for i in range(count)]
+    d.source.setText(" ".join(urls))
+    d.playlist.setChecked(True)
+    d.download.click()
+    wait_for(lambda: len(d.queue.rows) == count and not window.controller.busy)
+    requests = [row.job.request for row in d.queue.rows.values()]
+    assert [request.targets for request in requests] == [(url,) for url in urls]
+    assert all(request.playlist for request in requests)
+    assert window.controller.engine.download.call_count == count
 
 
 def test_quick_subtitles_apply_to_direct_download(window):

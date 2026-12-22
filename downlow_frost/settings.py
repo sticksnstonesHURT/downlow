@@ -8,13 +8,11 @@ from PySide6.QtWidgets import QGridLayout, QLineEdit, QScrollArea, QWidget
 from downlow import CookieSettings, SponsorBlock
 from downlow.config import VALID_BROWSERS, valid_rate_limit
 from downlow.gui.controller import QueueController
-from downlow.gui.dialogs import choose_path
-from downlow.gui.settings_page import SPONSORS
-from downlow.gui.style import ComboBox, ElidedLabel, label
 
-from .downloads import FORMATS, PRESETS, QUALITY
+from .dialogs import choose_path
+from .downloads import FORMATS, PRESETS, QUALITY, SPONSORS
 from .theme import SCALES, Appearance
-from .widgets import FrostSlider, box, button, choices, frame, select
+from .widgets import ElidedLabel, FrostSlider, box, button, choices, frame, label, select
 
 
 class Preferences(QWidget):
@@ -84,7 +82,7 @@ class Preferences(QWidget):
         self.sponsor = choices("SponsorBlock", {key.value: name for key, name in SPONSORS.items()})
         self.rate = choices("Speed limit", {"": "Unlimited", **{v: v for v in ("250K", "500K", "1M", "2M", "5M")}})
         self.rate.setEditable(True)
-        self.rate.setInsertPolicy(ComboBox.InsertPolicy.NoInsert)
+        self.rate.setInsertPolicy(self.rate.InsertPolicy.NoInsert)
         self.rate.setToolTip("Choose a limit or enter a value such as 1.5M.")
         self.default_fields = []
         for field in (self.mode, self.audio, self.subtitles, self.quality, self.container, self.sponsor, self.rate):

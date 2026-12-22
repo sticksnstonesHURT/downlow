@@ -2,7 +2,9 @@
 
 The CLI entrypoint remains `yt.py` (packaged as `yt`). Python clients import
 `downlow`. The runtime uses the standard library and the same external binaries
-as the CLI. The optional PySide6 client lives in `downlow.gui`. Importing
+as the CLI. Run `python -m downlow.gui` or `python -m downlow_frost` for
+[Downlow Frost](downlow_frost/README.md). Its views live in `downlow_frost`.
+The Qt controller and worker live in `downlow.gui`. Importing
 `downlow` or running `yt.py` does not require Qt.
 
 ## Single video
@@ -37,6 +39,9 @@ For audio, use `settings.music_dir` and a `DownloadMode` of `AUDIO_MP3`,
 batch. For a playlist, pass one target and set `playlist=True`. Use
 `parse_targets` and `classify` to distinguish list files, playlists and watch
 links that need a user choice. A request always specifies the destination.
+Frost queues a separate request for each link in a batch. CLI batches stay
+in a single request. A failed multi-item request is partial only when a
+final file was reported.
 
 ## Events and cancellation
 
@@ -60,10 +65,13 @@ links that need a user choice. A request always specifies the destination.
   explicit cookies. A callback can select a supported browser or decline
   with `None`. It runs synchronously. Only eligible single-item operations
   retry, once. Preference persistence is separate via `save_cookie_browser`.
+- For each inspection and download, yt-dlp receives a disposable copy of the
+  configured cookie file. The original export stays unchanged.
 - POSIX downloads run in a separate session and cancellation targets the
   process group. Windows uses a Job Object assigned before execution.
   Cancellation gives processes a grace period, then forces termination.
-  Partial media files remain available for yt-dlp's usual resume behavior.
+  The CLI keeps partial media for resume. Frost stages each job separately
+  and removes interrupted fragments after the tools exit.
 
 ## CLI compatibility and validation
 

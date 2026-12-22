@@ -3,9 +3,7 @@ import ctypes
 import ntpath
 import os
 import shutil
-import subprocess
 import sys
-import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 from threading import Event
@@ -14,7 +12,7 @@ from uuid import uuid4
 
 from PySide6.QtCore import QLockFile, QProcess, QUrl
 
-from downlow import Cancelled, DiagnosticEvent, FileEvent, WarningEvent, engine, metadata, runner
+from downlow import Cancelled, DownloadEngine, FileEvent, ToolSet, WarningEvent, runner
 from downlow.events import DownloadEvent, EventSink
 
 from .progress import ProgressReader, extend_progress_template
@@ -152,47 +150,6 @@ def _file_retries(cmd: list[str]) -> list[str]:
     return cmd
 
 
-@contextmanager
-def _cookie_input(args: list[str], directory: Path | None = None):
-    """yt-dlp writes its cookie jar back, even on Fetch. Preserve the user's export."""
-    if "--cookies" not in args:
-        yield args
-        return
-    i = args.index("--cookies") + 1
-    with tempfile.TemporaryDirectory(dir=directory, prefix="frost-session-") as session:
-        jar = Path(session) / "cookies.txt"
-        with open(args[i], "rb") as source, jar.open("xb") as target:
-            shutil.copyfileobj(source, target)
-        yield [*args[:i], str(jar), *args[i + 1:]]
-
-
-def _failure_hint(args: list[str], stderr: str) -> str:
-    """Only return fixed text. yt-dlp can quote a malformed cookie row in stderr."""
-    # An earlier request can recover from a 429 and then fail for another reason.
-    errors = [line for line in stderr.splitlines() if line.startswith("ERROR:")]
-    text = (" ".join(errors) or stderr).lower()
-    if "--cookies-from-browser" in args:
-        if "could not copy" in text or "database is locked" in text or "being used" in text:
-            return "Could not copy browser cookies. Close the browser or choose a cookies.txt file in Settings."
-        if "decrypt" in text or "app-bound" in text or "dpapi" in text:
-            return "The browser could not share its protected cookies. Choose a cookies.txt file in Settings."
-        if "could not find" in text or "no such file" in text:
-            return "No browser cookie database found. Check the browser profile or choose a cookies.txt file."
-    if "--cookies" in args and ("netscape" in text or "invalid cookie" in text):
-        return "Could not read the cookie file. Choose a valid Netscape cookies.txt export in Settings."
-    if "error 429" in text or "too many requests" in text:
-        return "The service is rate limiting requests. Wait before retrying."
-    if "incomplete youtube id" in text or "invalid url" in text:
-        return "The video link is incomplete or invalid. Check the URL."
-    if any(arg.partition("&")[0].endswith("/playlist?list=WL") for arg in args):
-        return "Watch Later requires sign-in. Check your browser or cookies.txt in Settings."
-    if "private video" in text or "video unavailable" in text or "video is unavailable" in text:
-        return "A video is private or unavailable. Check the link and account access."
-    if "sign in" in text or "login required" in text:
-        return "Sign-in required. Check your browser or cookies.txt in Settings."
-    return ""
-
-
 def staged_command(cmd: list[str], folder: Path) -> tuple[list[str], Path]:
     """Keep template components relative, including the playlist directory."""
     pos = cmd.index("-o")
@@ -292,12 +249,8 @@ def run_staged_download(
     destination = home.resolve()
     if destination.is_relative_to(root.resolve()):
         raise OSError("Choose an output folder outside the Frost staging cache")
-    authenticated = "--cookies" in args or "--cookies-from-browser" in args
 
     def forward(event: DownloadEvent) -> None:
-        if authenticated and isinstance(event, DiagnosticEvent):
-            # Only structured events and safe summaries may reach Details / Copy.
-            return
         if isinstance(event, FileEvent):
             # MoveFiles can report the pre-move filepath even on success.
             path = event.path
@@ -329,14 +282,7 @@ def run_staged_download(
             # The shared runner waits for the process tree and closes both
             # pipes before returning or propagating cancellation.
             progress = ProgressReader(job_id, forward, multiple="--no-abort-on-error" in args)
-            with _cookie_input(args, folder) as command:
-                process = runner.run_process(command, cancel=cancel, on_line=progress.receive)
-            if process.returncode and (authenticated or "--no-abort-on-error" in args):
-                hint = _failure_hint(args, process.stderr)
-                if hint:
-                    emit(WarningEvent(job_id, hint))
-                if authenticated:
-                    emit(DiagnosticEvent(job_id, hint or "Private download diagnostics withheld.", True))
+            process = runner.run_process(args, cancel=cancel, on_line=progress.receive)
             return process.returncode, process.stderr
         finally:
             try:
@@ -345,28 +291,12 @@ def run_staged_download(
                 emit(WarningEvent(job_id, f"Staging cleanup will retry at startup: {exc}"))
 
 
-def _run_inspection(cmd: list[str], **kwargs):
-    # Match the download's isolation from personal yt-dlp options.
-    args = _file_retries([cmd[0], "--ignore-config", *cmd[1:]])
-    with _cookie_input(args) as command:
-        result = runner.run_process(command, **kwargs)
-    if result.returncode and ("--cookies" in args or "--cookies-from-browser" in args):
-        hint = _failure_hint(args, result.stderr)
-        raise metadata.MetadataError(hint or "Could not fetch metadata. Check the link and cookie settings.")
-    return result
-
-
-def configure_downloads() -> None:
-    # The shared engine binds its runner at module scope. Install the adapter
-    # once in Frost's dedicated process, before creating any workers.
-    engine.run_download = run_staged_download
-    metadata.run_process = _run_inspection
+def create_engine(tools: ToolSet) -> DownloadEngine:
+    """Scope staging and isolated yt-dlp options to this desktop instance."""
+    options = ("--ignore-config",)
     if sys.platform == "win32":
-        from downlow._windows import WindowsJob
-
-        # Only this desktop entry point opts in. Keep the shared runner's
-        # suspended launch, process group and job-object cancellation intact.
-        WindowsJob.flags |= subprocess.CREATE_NO_WINDOW
+        options += ("--file-access-retries", "10")
+    return DownloadEngine(tools, download_runner=run_staged_download, inspection_options=options)
 
 
 def has_windows_console() -> bool:

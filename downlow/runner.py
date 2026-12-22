@@ -9,6 +9,7 @@ from queue import Empty, Full, Queue
 from threading import Event, Thread
 from typing import TextIO
 
+from .diagnostics import redact_cookie_line
 from .events import EventSink, ProgressEvent, Stage, StageEvent
 from .progress import parse_line
 
@@ -34,10 +35,21 @@ def _read(pipe: TextIO, stderr: bool, queue: Queue, stop: Event) -> None:
                 continue
 
     try:
+        continuation = False
         while not stop.is_set():
             line = pipe.readline(_CAPTURE_LIMIT)
             if not line:
                 break
+            # A malformed export warning can include the entire offending
+            # record. Filter before both the diagnostic tail and live output.
+            if stderr:
+                split = len(line) == _CAPTURE_LIMIT and not line.endswith("\n")
+                if continuation or split:
+                    continuation = split
+                    if not split:
+                        send("[oversized diagnostic omitted]\n")
+                    continue
+                line = redact_cookie_line(line)
             send(line)
     except OSError as exc:
         send(exc)

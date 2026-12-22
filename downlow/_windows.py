@@ -30,6 +30,16 @@ _next = _api("Thread32Next", BOOL, HANDLE, LPVOID)
 _open_thread = _api("OpenThread", HANDLE, DWORD, BOOL, DWORD)
 _resume = _api("ResumeThread", DWORD, HANDLE)
 _close = _api("CloseHandle", BOOL, HANDLE)
+_console = _api("GetConsoleWindow", HANDLE)
+
+
+def _creation_flags() -> int:
+    flags = subprocess.CREATE_NEW_PROCESS_GROUP | _SUSPENDED
+    # Preserve console control events for the CLI. A windowless process still
+    # captures both pipes and owns the entire process tree via the Job Object.
+    if not _console():
+        flags |= subprocess.CREATE_NO_WINDOW
+    return flags
 
 
 class _Accounting(ct.Structure):
@@ -75,9 +85,8 @@ def _resume_primary(pid: int) -> None:
 
 
 class WindowsJob:
-    flags = subprocess.CREATE_NEW_PROCESS_GROUP | _SUSPENDED
-
     def __init__(self):
+        self.flags = _creation_flags()
         self.handle = _create(None, None)
         if not self.handle:
             raise ct.WinError(ct.get_last_error())

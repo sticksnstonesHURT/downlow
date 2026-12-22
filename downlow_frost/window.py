@@ -5,17 +5,17 @@ from PySide6.QtCore import QSettings, QSize, Qt, QTimer, Slot
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import QApplication, QDialog, QMainWindow, QSizePolicy, QStackedWidget
 
-from downlow.config import VALID_BROWSERS, config_path
+from downlow.config import config_path
 from downlow.gui.controller import Job, JobState, QueueController
-from downlow.gui.dialogs import CookieDialog, DetailsDialog
 from downlow.gui.worker import CookiePrompt
 
+from .dialogs import CookieDialog, DetailsDialog
 from .downloads import Downloads, FORMATS
 from .native import set_backdrop
 from .settings import Preferences
 from .styles import stylesheet
 from .theme import Appearance, Backdrop, font
-from .widgets import Rail, Toast, box, choices
+from .widgets import Rail, Toast, box
 
 
 class FrostWindow(QMainWindow):
@@ -28,7 +28,7 @@ class FrostWindow(QMainWindow):
         self._layout_key = None
         self._material = None
         self.native_backdrop = False
-        # Isolate the new presentation from the established desktop profile.
+        # Desktop appearance is separate from the CLI's download preferences.
         path = (controller.config_file or config_path()).with_name("frost.ini")
         self.prefs = QSettings(str(path), QSettings.Format.IniFormat)
         self.saved = self.appearance = Appearance.read(self.prefs)
@@ -198,11 +198,6 @@ class FrostWindow(QMainWindow):
             prompt.answer(None)
             return
         dialog = CookieDialog(prompt.error, self)
-        original = dialog.browser
-        dialog.browser = choices("Browser", {name: name for name in VALID_BROWSERS})
-        dialog.layout().replaceWidget(original, dialog.browser)
-        original.hide()
-        original.deleteLater()
         self._prompt = (prompt.job_id, dialog)
 
         def answer(result: int) -> None:

@@ -71,13 +71,22 @@ def test_tool_and_destination_errors(job):
 
 
 @pytest.mark.parametrize("changes", [{"playlist": True}, {"targets": (URL, "https://two")}])
-def test_partial_exit_no_retry(job, monkeypatch, changes):
+@pytest.mark.parametrize("saved", [False, True])
+def test_partial_requires_published_files(job, monkeypatch, changes, saved):
+    def run(cmd, *, job_id, emit, **kwargs):
+        if saved:
+            path = job.destination / "published.mp4"
+            path.touch()
+            emit(FileEvent(job_id, path))
+        return 8, "Too many requests"
+
     retry = Mock()
-    monkeypatch.setattr("downlow.engine.run_download", Mock(return_value=(8, "Too many requests")))
+    monkeypatch.setattr("downlow.engine.run_download", run)
     events = []
     result = ENGINE.download(replace(job, **changes), emit=events.append, retry_browser=retry)
     retry.assert_not_called()
-    assert result.status is DownloadStatus.PARTIAL and result.exit_code == 8
+    assert result.status is (DownloadStatus.PARTIAL if saved else DownloadStatus.FAILED)
+    assert bool(result.output_files) is saved and result.exit_code == 8
     assert not result.error.retryable
     assert_completion(events, result)
 
@@ -86,6 +95,53 @@ def fetch_info(cmd, **kwargs):
     path = Path(cmd[cmd.index("-o") + 1] + ".info.json")
     path.write_text("{}", encoding="utf-8")
     return subprocess.CompletedProcess(cmd, 0, "", "")
+
+
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_inspect_and_download_dispose_writable_cookie_copies(job, tmp_path, monkeypatch, cancelled):
+    export = tmp_path / "original.txt"
+    export.write_text("# empty export\n", encoding="utf-8")
+    settings = CookieSettings("firefox", str(export))
+    jars = []
+
+    def attempt(cmd, **kwargs):
+        assert "--cookies-from-browser" not in cmd
+        jar = Path(cmd[cmd.index("--cookies") + 1])
+        assert not jar.samefile(export) and jar.read_bytes() == export.read_bytes()
+        jars.append(jar)
+        jar.write_text("session updated", encoding="utf-8")
+        if "--skip-download" in cmd:
+            return fetch_info(cmd)
+        assert "--load-info-json" in cmd
+        if cancelled:
+            raise Cancelled
+        return 1, "ERROR: invalid cookie file"
+
+    monkeypatch.setattr("downlow.metadata.run_process", attempt)
+    monkeypatch.setattr("downlow.engine.run_download", attempt)
+    with ENGINE.inspect(URL, cookies=settings) as info:
+        assert info.cookies == CookieSettings(file=str(export))
+        assert not jars[0].exists()
+        result = ENGINE.download(replace(job, cookies=settings), inspection=info)
+    assert result.status is (DownloadStatus.CANCELLED if cancelled else DownloadStatus.FAILED)
+    assert len(set(jars)) == 2 and not any(jar.parent.exists() for jar in jars)
+    assert export.read_text(encoding="utf-8") == "# empty export\n"
+
+
+@pytest.mark.parametrize("url,stderr,expected", [
+    (URL, "WARNING: HTTP Error 429\nERROR: Invalid URL", ErrorCode.DOWNLOAD_FAILED),
+    (URL, "ERROR: HTTP Error 429\nERROR: Please sign in to view", ErrorCode.AUTH_REQUIRED),
+    (URL, "ERROR: HTTP Error 429: Too many requests", ErrorCode.RATE_LIMITED),
+    ("https://www.youtube.com/playlist?list=WL", "ERROR: The playlist does not exist.", ErrorCode.AUTH_REQUIRED),
+    ("https://example.org/playlist?list=PL1", "ERROR: This playlist is private", ErrorCode.AUTH_REQUIRED),
+    ("https://example.org/playlist?list=PL2", "ERROR: The playlist does not exist.", ErrorCode.DOWNLOAD_FAILED),
+])
+def test_only_terminal_error_controls_authentication(job, monkeypatch, url, stderr, expected):
+    monkeypatch.setattr("downlow.engine.run_download", Mock(return_value=(1, stderr)))
+    retry = Mock(return_value=None)
+    result = ENGINE.download(replace(job, targets=(url,), playlist=url != URL), retry_browser=retry)
+    assert result.error.code is expected and result.status is DownloadStatus.FAILED
+    assert retry.called == (url == URL and expected is not ErrorCode.DOWNLOAD_FAILED)
 
 
 def test_retry_once_discards_cache_and_keeps_one_result(job, monkeypatch):

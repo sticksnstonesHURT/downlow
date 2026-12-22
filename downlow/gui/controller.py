@@ -1,6 +1,7 @@
 """GUI-thread queue state. At most one engine operation runs at a time."""
 import os
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
@@ -85,9 +86,11 @@ class QueueController(QObject):
     def __init__(
         self, engine: DownloadEngine | None = None, *, config_file: Path | None = None,
         parent: QObject | None = None, profile: tuple[Settings, Settings, list[str]] | None = None,
+        engine_factory: Callable[[ToolSet], DownloadEngine] = DownloadEngine,
     ):
         super().__init__(parent)
         self.engine = engine
+        self._engine_factory = engine_factory
         self.tools = engine.tools if engine is not None else ToolSet(None)
         self.config_file = config_file
         self._preferences, self.settings, self.startup_warnings = profile or read_profile(config_file)
@@ -120,7 +123,7 @@ class QueueController(QObject):
         if error:
             self.startup_warnings.append(error)
         self.tools = tools
-        self.engine = DownloadEngine(tools)
+        self.engine = self._engine_factory(tools)
         self.tools_ready.emit()
         if self._pending and not self.busy:
             self._start_next()
@@ -204,18 +207,23 @@ class QueueController(QObject):
 
     def enqueue(self, request: DownloadRequest | InspectionRequest, *, title: str = "") -> str:
         job = Job(uuid4().hex, request, title=title)
+        self._queue(job)
+        return job.job_id
+
+    def _queue(self, job: Job) -> None:
         self.jobs[job.job_id] = job
         self._pending.append(job.job_id)
         self.job_changed.emit(job)
         if self.engine is not None and not self.busy:
             self._start_next()
-        return job.job_id
 
     @Slot(str)
     def retry(self, job_id: str) -> None:
         job = self.jobs.get(job_id)
         if job and job.state in (JobState.CANCELLED, JobState.FAILED, JobState.PARTIAL):
-            self.enqueue(job.request, title=job.title)
+            # The row keeps its identity and position. The attempt gets a fresh
+            # state, worker and cancellation token once the old worker exits.
+            self._queue(Job(job_id, job.request, title=job.title))
 
     @Slot()
     def clear_finished(self) -> None:
@@ -246,13 +254,13 @@ class QueueController(QObject):
         job = self.jobs.get(job_id)
         if job is None or not job.cancellable:
             return
-        if self._worker and self._worker.job_id == job_id:
-            self._worker.cancel()
-            job.state = JobState.CANCELLING
-        else:
+        if job_id in self._pending:
             self._pending.remove(job_id)
             job.state = JobState.CANCELLED
             job.result = DownloadResult(DownloadStatus.CANCELLED, 130)
+        elif self._worker and self._worker.job_id == job_id:
+            self._worker.cancel()
+            job.state = JobState.CANCELLING
         self.job_changed.emit(job)
 
     @Slot()

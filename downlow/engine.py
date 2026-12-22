@@ -1,14 +1,15 @@
 """Shared, synchronous download policy. All mutable work belongs to one call."""
+import re
 import subprocess
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass
+from dataclasses import KW_ONLY, dataclass
 from pathlib import Path
 from threading import Event
 from uuid import uuid4
 
 from .commands import download_command
-from .config import VALID_BROWSERS, get_cookie_args, resolve_cookies
+from .config import VALID_BROWSERS, cookie_input, get_cookie_args, resolve_cookies
 from .events import (
     CompletedEvent, DownloadEvent, ErrorEvent, EventSink, FileEvent, Stage,
     StageEvent, StartedEvent, WarningEvent,
@@ -38,13 +39,52 @@ def prepare_destination(path: Path) -> None:
     path.mkdir(parents=True, exist_ok=True)
 
 
-def authentication_error(output: str) -> ErrorCode | None:
-    text = output.lower()
+def _last_error(output: str) -> str:
+    # A previous fragment or extractor can recover from a 429. Only the
+    # terminal error should determine whether to prompt for credentials.
+    lines = output.strip().lower().splitlines()
+    return next((line for line in reversed(lines) if line.lstrip().startswith("error:")),
+                lines[-1] if lines else "")
+
+
+def authentication_error(output: str, url: str = "") -> ErrorCode | None:
+    text = _last_error(output)
     if "http error 429" in text or "too many requests" in text:
         return ErrorCode.RATE_LIMITED
-    if "sign in to confirm" in text:
+    if any(marker in text for marker in (
+        "sign in", "sign-in", "login required", "log in to", "must be logged in",
+        "private playlist", "playlist is private",
+    )):
+        return ErrorCode.AUTH_REQUIRED
+    # YouTube also reports a signed-out Watch Later list as nonexistent.
+    if re.search(r"[?&]list=WL(?:[&#]|$)", url) and any(
+        phrase in text for phrase in ("does not exist", "unavailable", "not available", "not found")
+    ):
         return ErrorCode.AUTH_REQUIRED
     return None
+
+
+def _failure_message(output: str, cookies: CookieSettings, auth: ErrorCode | None, fallback: str) -> str:
+    """Keep the error useful even when private diagnostics are withheld."""
+    text = _last_error(output)
+    if cookies.browser:
+        if "could not copy" in text or "database is locked" in text or "being used" in text:
+            return "Could not copy browser cookies. Close the browser or choose a cookies.txt file in Settings."
+        if "decrypt" in text or "app-bound" in text or "dpapi" in text:
+            return "The browser could not share its protected cookies. Choose a cookies.txt file."
+        if ("could not find" in text or "no such file" in text) and "cookie" in text:
+            return "No browser cookie database found. Check the browser profile or choose a cookies.txt file."
+    if cookies.file and ("netscape" in text or "invalid cookie" in text):
+        return "Could not read the cookie file. Choose a valid Netscape cookies.txt export."
+    if auth is ErrorCode.RATE_LIMITED:
+        return "The service is rate limiting requests. Wait before retrying."
+    if auth is ErrorCode.AUTH_REQUIRED:
+        return "Sign-in required. Check your browser or cookies.txt settings."
+    if "incomplete youtube id" in text or "invalid url" in text:
+        return "The video link is incomplete or invalid. Check the URL."
+    if any(phrase in text for phrase in ("private video", "video unavailable", "video is unavailable")):
+        return "A video is private or unavailable. Check the link and account access."
+    return fallback
 
 
 def _retry_cookies(
@@ -72,6 +112,9 @@ class InspectionError(Exception):
 @dataclass(frozen=True, slots=True)
 class DownloadEngine:
     tools: ToolSet
+    _: KW_ONLY
+    download_runner: Callable[..., tuple[int, str]] | None = None
+    inspection_options: tuple[str, ...] = ()
 
     @contextmanager
     def inspect(
@@ -89,15 +132,19 @@ class DownloadEngine:
                 _check_cancel(cancel)
                 diagnostics = ""
                 try:
-                    inspection = stack.enter_context(inspect_video(url, self.tools, effective, cancel=cancel))
+                    inspection = stack.enter_context(inspect_video(
+                        url, self.tools, effective, cancel=cancel, options=self.inspection_options,
+                    ))
                     break
                 except MetadataError as exc:
                     diagnostics = exc.diagnostics
-                    auth = authentication_error(diagnostics)
+                    auth = authentication_error(diagnostics, url)
                     error = DownloadError(
-                        auth or ErrorCode.METADATA_ERROR, str(exc),
+                        auth or ErrorCode.METADATA_ERROR, _failure_message(diagnostics, effective, auth, str(exc)),
                         retryable=bool(auth and effective == CookieSettings()),
                     )
+                    if effective != CookieSettings():
+                        diagnostics = ""
                 except subprocess.TimeoutExpired:
                     error = DownloadError(ErrorCode.TIMEOUT, "Fetching video metadata timed out after 60 seconds.")
                 except InvalidTarget as exc:
@@ -132,6 +179,8 @@ class DownloadEngine:
             status, code, error = self._run(request, inspection, job_id, forward, cancel, retry_browser)
         except (Cancelled, KeyboardInterrupt, EOFError):
             status, code, error = DownloadStatus.CANCELLED, 130, None
+        if status is DownloadStatus.FAILED and not request.single and files:
+            status = DownloadStatus.PARTIAL
         result = DownloadResult(status, code, error, tuple(files))
         if error:
             emit(ErrorEvent(job_id, error))
@@ -167,20 +216,22 @@ class DownloadEngine:
         while True:
             _check_cancel(cancel)
             try:
-                code, stderr = run_download(cmd, job_id=job_id, emit=emit, cancel=cancel)
+                execute = self.download_runner or run_download
+                with cookie_input(cmd) as command:
+                    code, stderr = execute(command, job_id=job_id, emit=emit, cancel=cancel)
             except OSError as exc:
                 return DownloadStatus.FAILED, 1, DownloadError(ErrorCode.PROCESS_ERROR, f"Could not run yt-dlp: {exc}")
             _check_cancel(cancel)
             if not code:
                 return DownloadStatus.SUCCESS, 0, None
-            auth = authentication_error(stderr)
+            auth = authentication_error(stderr, request.targets[0] if len(request.targets) == 1 else "")
+            message = _failure_message(stderr, effective, auth, f"Download failed (Exit code: {code})")
             error = DownloadError(
-                auth or ErrorCode.DOWNLOAD_FAILED, f"Download failed (Exit code: {code})", code,
+                auth or ErrorCode.DOWNLOAD_FAILED, message, code,
                 retryable=bool(auth and request.single and effective == CookieSettings()),
             )
             effective = _retry_cookies(error, retry_browser, cancel)
             if effective is None:
-                status = DownloadStatus.FAILED if request.single else DownloadStatus.PARTIAL
-                return status, code, error
+                return DownloadStatus.FAILED, code, error
             # A change in authentication invalidates all inspected URLs.
             cmd = download_command(request, self.tools, get_cookie_args(effective))

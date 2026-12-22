@@ -4,14 +4,48 @@ from html import escape
 from PySide6.QtCore import QEvent, QPointF, QRectF, QSignalBlocker, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient
 from PySide6.QtWidgets import (
-    QButtonGroup, QFrame, QHBoxLayout, QPushButton, QSizePolicy, QSlider, QStyle, QVBoxLayout, QWidget,
+    QButtonGroup, QCheckBox, QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QSlider,
+    QStyle, QStyleOptionButton, QVBoxLayout, QWidget,
 )
 
-from downlow.gui.icons import icon
-from downlow.gui.style import label
-
+from .icons import icon
 from .popups import Choice
 from .theme import MONO, SECONDARY, TEXT, Appearance, bevel, font, tint
+
+
+class CheckBox(QCheckBox):
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        if self.isChecked():
+            option = QStyleOptionButton()
+            self.initStyleOption(option)
+            rect = self.style().subElementRect(QStyle.SubElement.SE_CheckBoxIndicator, option, self)
+            with QPainter(self) as painter:
+                icon("check", "#FFFFFF").paint(painter, rect.adjusted(1, 1, -1, -1))
+
+
+def label(text: str, role: str) -> QLabel:
+    widget = QLabel(text)
+    widget.setObjectName(role)
+    widget.setTextFormat(Qt.TextFormat.PlainText)
+    return widget
+
+
+class ElidedLabel(QLabel):
+    """Keep the full plain text available to assistive technologies."""
+
+    def __init__(self, text: str = "", role: str = "hint"):
+        super().__init__(text)
+        self.setObjectName(role)
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+
+    def paintEvent(self, event) -> None:
+        area = self.contentsRect()
+        text = self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, area.width())
+        with QPainter(self) as painter:
+            painter.setPen(self.palette().color(self.foregroundRole()))
+            painter.drawText(area, self.alignment(), text)
 
 
 def box(parent: QWidget, vertical: bool = False, gap: int = 0):

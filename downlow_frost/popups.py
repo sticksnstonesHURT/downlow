@@ -1,8 +1,54 @@
 """Keep choices anchored inside the window on Windows, X11 and Wayland."""
-from PySide6.QtCore import QEvent, QModelIndex, QPoint, Qt, QTimer
-from PySide6.QtWidgets import QApplication, QListView, QWidget
+from PySide6.QtCore import QEvent, QModelIndex, QObject, QPoint, QRect, Qt, QTimer
+from PySide6.QtGui import QCursor, QPainter
+from PySide6.QtWidgets import QApplication, QComboBox, QListView, QWidget
 
-from downlow.gui.style import ComboBox
+from .icons import MUTED, icon, icon_size
+
+
+_MOUSE_BUTTONS = (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick, QEvent.Type.MouseButtonRelease)
+
+
+class _PopupGuard(QObject):
+    """Catch compositor replays, even if a dialog's popup covered the main window."""
+
+    def __init__(self, combo: QComboBox):
+        super().__init__(combo)
+        self._rect = QRect()
+        self._expiry = QTimer(self)
+        self._expiry.setSingleShot(True)
+        self._expiry.timeout.connect(self.clear)
+
+    def arm(self, popup: QWidget) -> None:
+        self._rect = QRect(popup.mapToGlobal(QPoint()), popup.size())
+        QApplication.instance().installEventFilter(self)
+        self._expiry.start(150)
+
+    def clear(self) -> None:
+        if not self._rect.isNull():
+            QApplication.instance().removeEventFilter(self)
+            self._expiry.stop()
+            self._rect = QRect()
+
+    def eventFilter(self, watched, event) -> bool:
+        kind = event.type()
+        if kind in _MOUSE_BUTTONS:
+            point = event.globalPosition().toPoint()
+        elif kind == QEvent.Type.FocusIn and event.reason() == Qt.FocusReason.MouseFocusReason:
+            # Qt can assign mouse focus before dispatching the widget's press.
+            point = QCursor.pos()
+        else:
+            return False
+        if not self._rect.contains(point) or QApplication.activePopupWidget() is not None:
+            return False
+        combo = self.parent()
+        if not combo.isVisible() or not combo.isEnabled():
+            return False
+        if watched is combo or (isinstance(watched, QWidget) and combo.isAncestorOf(watched)):
+            return False
+        event.accept()
+        combo.setFocus(Qt.FocusReason.PopupFocusReason)
+        return True
 
 
 class _InlineList(QListView):
@@ -78,10 +124,18 @@ class _InlineList(QListView):
         super().hideEvent(event)
 
 
-class Choice(ComboBox):
+class Choice(QComboBox):
     def __init__(self):
         super().__init__()
+        self._guard = _PopupGuard(self)
         self._list: _InlineList | None = None
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        size = icon_size(16).width()
+        with QPainter(self) as painter:
+            arrow = icon("chevron", MUTED if self.isEnabled() else "#77828F")
+            arrow.paint(painter, self.width() - round(1.6 * size), (self.height() - size) // 2, size, size)
 
     def view(self):
         return self._list if self._list is not None else super().view()

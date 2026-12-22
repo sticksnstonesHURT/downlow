@@ -3,31 +3,41 @@ from html import escape
 from pathlib import Path
 from time import monotonic
 
-from PySide6.QtCore import QRectF, QSignalBlocker, QSize, Qt, QThreadPool, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import QLocale, QRectF, QSignalBlocker, QSize, Qt, QThreadPool, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QDesktopServices, QGuiApplication, QLinearGradient, QPainter
 from PySide6.QtWidgets import QGridLayout, QLineEdit, QSizePolicy, QWidget
 
 from downlow import DownloadMode, DownloadRequest, SponsorBlock, SubtitleTrack
 from downlow.gui.controller import Job, JobState, QueueController
-from downlow.gui.dialogs import choose_path
-from downlow.gui.icons import icon
-from downlow.gui.main_window import _track_label
-from downlow.gui.settings_page import QUALITIES, SPONSORS
-from downlow.gui.source import SourceInput
-from downlow.gui.style import CheckBox, ElidedLabel, label
 from downlow.gui.worker import InspectionResult
 
 from . import native
 from .activity import QueueView
+from .dialogs import choose_path
+from .icons import icon
+from .source import SourceInput, compact_links
 from .theme import TEXT, Appearance, tint
-from .widgets import Segments, box, button, choices, frame, select
+from .widgets import CheckBox, ElidedLabel, Segments, box, button, choices, frame, label, select
 
 FORMATS = {"audio_mp3": "MP3", "audio_original": "Opus (Original)"}
-QUALITY = {None: "Best", **{height: f"{height}p" for height in QUALITIES}}
+QUALITY = {None: "Best", **{height: f"{height}p" for height in (2160, 1440, 1080, 720, 480)}}
 PRESETS = {
     "off": "Off", "en_auto_fallback": "English (Auto fallback)",
     "en_manual": "English (Manual / SDH)", "en_auto": "English (Auto-generated)",
 }
+SPONSORS = {
+    SponsorBlock.NONE: "Off", SponsorBlock.MARK: "Mark sponsors",
+    SponsorBlock.SKIP: "Skip sponsors", SponsorBlock.DEEP: "Deep clean",
+}
+
+
+def _track_label(track: SubtitleTrack) -> str:
+    name = track.name
+    if not name or name == track.code:
+        language = QLocale(track.code.split("-")[0]).language()
+        name = QLocale.languageToString(language) if language != QLocale.Language.C else track.code
+    suffix = " [Auto]" if track.is_auto else ""
+    return f"{name}{suffix} ({track.code})"
 
 
 class LinkInput(SourceInput):
@@ -344,7 +354,7 @@ class Downloads(QWidget):
     def _paste(self) -> None:
         text = QGuiApplication.clipboard().text().strip()
         if text:
-            self.source.setText(" ".join(text.splitlines()))
+            self.source.setText(compact_links(text))
         else:
             self.notice.emit("The clipboard contains no text.")
         self.source.setFocus()
@@ -545,9 +555,6 @@ class Downloads(QWidget):
     def _submit(self, targets: tuple[str, ...]) -> None:
         if self.closing or self._fetching:
             return
-        if self.playlist.isChecked() and len(targets) != 1:
-            self.notice.emit("Turn off Playlist for a batch of links.")
-            return
         if not self._commit_path():
             return
         settings = self.controller.settings
@@ -564,13 +571,16 @@ class Downloads(QWidget):
                 tracks = (track,)
         elif self._video:
             preset = self.subtitles.currentData()
-        request = DownloadRequest(
-            targets, self.controller.output_dir(self._mode()), self._mode(), playlist=self.playlist.isChecked(),
-            quality=self.quality.currentData() if self._video else None, subtitles=tracks, subtitle_preset=preset,
-            sponsorblock=SponsorBlock(self.sponsor.currentData()) if self.sponsor.isEnabled() else SponsorBlock.NONE,
-            cookies=cookies, rate_limit=settings.rate_limit, container=settings.container,
-        )
-        self.controller.enqueue(request, title=title)
+        mode = self._mode()
+        destination = self.controller.output_dir(mode)
+        sponsor = SponsorBlock(self.sponsor.currentData()) if self.sponsor.isEnabled() else SponsorBlock.NONE
+        for url in targets:
+            request = DownloadRequest(
+                (url,), destination, mode, playlist=self.playlist.isChecked(),
+                quality=self.quality.currentData() if self._video else None, subtitles=tracks, subtitle_preset=preset,
+                sponsorblock=sponsor, cookies=cookies, rate_limit=settings.rate_limit, container=settings.container,
+            )
+            self.controller.enqueue(request, title=title)
         self.source.clear()
         self.source.setFocus()
 

@@ -13,10 +13,11 @@ from PySide6.QtWidgets import (
 from downlow import DownloadError, ErrorCode
 from downlow.config import VALID_BROWSERS
 
-from .controller import Job
+from downlow.gui.controller import Job
+from downlow.gui.worker import redact_diagnostics
+
 from .icons import icon, icon_size
-from .style import CheckBox, ComboBox
-from .worker import redact_diagnostics
+from .widgets import CheckBox, choices
 
 
 def _starting_directory(initial: str) -> Path:
@@ -114,9 +115,7 @@ class CookieDialog(QDialog):
         note = QLabel("Allow yt-dlp to use cookies from a browser where you’re signed in to YouTube?")
         note.setWordWrap(True)
         layout.addWidget(note)
-        self.browser = ComboBox()
-        self.browser.setAccessibleName("Browser")
-        self.browser.addItems(VALID_BROWSERS)
+        self.browser = choices("Browser", {name: name for name in VALID_BROWSERS})
         layout.addWidget(self.browser)
         if sys.platform == "win32":
             hint = QLabel("Close Chromium-based browsers before retrying to unlock their cookies.")
@@ -128,7 +127,7 @@ class CookieDialog(QDialog):
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel | QDialogButtonBox.StandardButton.Retry)
         retry = buttons.button(QDialogButtonBox.StandardButton.Retry)
         retry.setObjectName("primary")
-        retry.setIcon(icon("retry", "#FFFFFF"))
+        retry.setIcon(icon("retry", "#09090B"))
         retry.setIconSize(icon_size(16))
         cancel = buttons.button(QDialogButtonBox.StandardButton.Cancel)
         cancel.setIcon(icon("cancel"))

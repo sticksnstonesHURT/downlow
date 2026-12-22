@@ -44,12 +44,11 @@ def main() -> int:
                        args.check_output)
 
     from downlow.gui.controller import QueueController, read_profile
-    from downlow_frost.native import configure_downloads, has_windows_console, sweep_staging
+    from downlow_frost.native import create_engine, has_windows_console, sweep_staging
     from downlow_frost.theme import prepare_application
     from downlow_frost.window import FrostWindow
 
     # Keep Qt's native logical coordinates on both Windows and Wayland.
-    configure_downloads()
     check = args.check_desktop
     scratch = QTemporaryDir() if check else None
     if scratch is not None and not scratch.isValid():
@@ -61,7 +60,7 @@ def main() -> int:
     prepare_application(app)
     if not check:
         QThreadPool.globalInstance().start(sweep_staging)
-    controller = QueueController(config_file=config, profile=profile)
+    controller = QueueController(config_file=config, profile=profile, engine_factory=create_engine)
     window = FrostWindow(controller)
     if check:
         # Exercise the actual frozen entry point with an isolated profile.

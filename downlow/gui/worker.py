@@ -12,12 +12,13 @@ from downlow import (
     ErrorEvent, InspectionError, ProgressEvent, StageEvent, StartedEvent,
     VideoMetadata, WarningEvent,
 )
+from downlow.diagnostics import redact_cookie_line
 
 
 def redact_diagnostics(text: str) -> str:
-    """Keep signed URLs and cookie or authorization headers out of copied reports."""
-    text = re.sub(r"https?://\S+", "[URL]", text.strip(), flags=re.I)
-    return re.sub(r"(?i)\b(authorization|cookie|set-cookie):.*", r"\1: [redacted]", text)
+    """Filter each line before buffering it or copying it to the clipboard."""
+    text = "\n".join(redact_cookie_line(line) for line in text.splitlines())
+    return re.sub(r"https?://\S+", "[URL]", text.strip(), flags=re.I)
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,6 +81,7 @@ class JobWorker(QThread):
         self.request = request
         self.cancel_event = Event()
         self.remember_browser: str | None = None
+        self._private = request.cookies != CookieSettings()
         self._diagnostics: deque[str] = deque(maxlen=64)
         self._last_error: DownloadError | None = None
         self._completed = False
@@ -107,6 +109,9 @@ class JobWorker(QThread):
         prompt = CookiePrompt(self.job_id, error)
         self.cookie_requested.emit(prompt)
         browser = prompt.wait(self.cancel_event)
+        if browser:
+            self._private = True
+            self._diagnostics.clear()
         if prompt.remember:
             self.remember_browser = browser
         return browser
@@ -122,6 +127,9 @@ class JobWorker(QThread):
 
     def _forward(self, event: DownloadEvent) -> None:
         if isinstance(event, DiagnosticEvent):
+            # Authenticated jobs use the engine's fixed error summaries only.
+            if self._private:
+                return
             line = redact_diagnostics(event.text)
             if line:
                 self._diagnostics.append(line[-512:])
@@ -178,7 +186,8 @@ class JobWorker(QThread):
             result = DownloadResult(DownloadStatus.FAILED, 1, exc.error)
         except Exception as exc:
             # An exception crossing QThread.run would leave the queue in limbo.
-            error = DownloadError(ErrorCode.PROCESS_ERROR, str(exc) or type(exc).__name__)
+            message = "Authenticated operation failed." if self._private else redact_diagnostics(str(exc))
+            error = DownloadError(ErrorCode.PROCESS_ERROR, message or type(exc).__name__)
             result = DownloadResult(DownloadStatus.FAILED, 1, error)
 
         if not self._completed:

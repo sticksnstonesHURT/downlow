@@ -12,7 +12,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QApplication, QWidget
 
-from downlow.gui.icons import icon
+from .icons import icon
 
 TEXT = "#F4F4F5"
 SECONDARY = "#C0C1CA"

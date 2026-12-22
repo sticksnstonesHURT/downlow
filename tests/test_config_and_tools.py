@@ -137,29 +137,12 @@ def test_extended_preferences_round_trip_without_migrating_legacy_files(isolated
 
 
 @pytest.mark.parametrize("scale", ["auto", "100", "125", "150", "175", "200", "bad", "0", 150, None])
-def test_ui_scale_validation_and_startup_environment(isolated_config, monkeypatch, scale):
-    import downlow_gui
-
+def test_legacy_ui_scale_validation(isolated_config, scale):
     folder, path = isolated_config
     folder.mkdir()
     path.write_text(json.dumps({"ui_scale": scale}), encoding="utf-8")
     expected = scale if scale in ("100", "125", "150", "175", "200") else "auto"
     assert config.load_settings().ui_scale == expected
-    monkeypatch.setattr(downlow_gui.os, "environ", os.environ.copy())
-    os.environ.pop("QT_SCALE_FACTOR", None)
-    downlow_gui._apply_ui_scale()
-    assert os.environ.get("QT_SCALE_FACTOR") == (None if expected == "auto" else str(int(expected) / 100))
-
-
-def test_external_ui_scale_takes_precedence(monkeypatch):
-    import downlow_gui
-
-    monkeypatch.setenv("QT_SCALE_FACTOR", "1.3")
-    load = MagicMock()
-    monkeypatch.setattr(downlow_gui, "load_settings", load)
-    downlow_gui._apply_ui_scale()
-    load.assert_not_called()
-    assert os.environ["QT_SCALE_FACTOR"] == "1.3"
 
 
 @pytest.mark.parametrize("quality", [True, "1080", -1, 0, {}, 720.5])

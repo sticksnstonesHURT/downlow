@@ -12,13 +12,11 @@ from PySide6.QtWidgets import QPushButton, QScrollArea, QSizePolicy, QStackedWid
 
 from downlow import DownloadMode, DownloadRequest
 from downlow.gui.controller import Job, JobState, QueueController
-from downlow.gui.icons import icon
-from downlow.gui.job_card import _eta, _size
-from downlow.gui.style import ElidedLabel, label
 
+from .icons import icon
 from .progress import TransferMeter
 from .theme import DIM, MONO, SECONDARY, TEXT, Appearance, bevel, font, tint
-from .widgets import box, button, frame
+from .widgets import ElidedLabel, box, button, frame, label
 
 
 def format_name(request: DownloadRequest) -> str:
@@ -27,12 +25,17 @@ def format_name(request: DownloadRequest) -> str:
     return "MP3" if request.mode is DownloadMode.AUDIO_MP3 else "Original audio"
 
 
-def _display_state(job: Job) -> JobState:
-    # The shared engine marks every failed multi-target command partial, even
-    # if it never produced a file. Keep the engine result intact for retries.
-    if job.state is JobState.PARTIAL and job.result and not job.result.output_files:
-        return JobState.FAILED
-    return job.state
+def _size(value: float) -> str:
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if value < 1024 or unit == "TiB":
+            return f"{value:.1f} {unit}"
+        value /= 1024
+
+
+def _eta(seconds: float) -> str:
+    minutes, seconds = divmod(int(seconds), 60)
+    hours, minutes = divmod(minutes, 60)
+    return (f"{hours}:" if hours else "") + f"{minutes:02}:{seconds:02}"
 
 
 def elapsed(since: float) -> str:
@@ -100,7 +103,7 @@ class QueueRow(QWidget):
         self.folder.setAccessibleName("Show downloaded file in folder")
         self.folder.setToolTip("Show file in folder")
         self.cancel.clicked.connect(lambda: queue.controller.cancel(self.job.job_id))
-        self.retry.clicked.connect(lambda: queue.retry(self))
+        self.retry.clicked.connect(lambda: queue.controller.retry(self.job.job_id))
         self.details.clicked.connect(lambda: queue.show_details.emit(self.job))
         self.open.clicked.connect(lambda: queue.open_result.emit(self.job, True))
         self.folder.clicked.connect(lambda: queue.open_result.emit(self.job, False))
@@ -126,12 +129,7 @@ class QueueRow(QWidget):
         request = job.request
         title = job.title
         if not title:
-            if len(request.targets) > 1:
-                title = f"Batch of {len(request.targets)} links"
-            elif request.playlist:
-                title = f"Playlist · {request.targets[0]}"
-            else:
-                title = request.targets[0]
+            title = f"Playlist · {request.targets[0]}" if request.playlist else request.targets[0]
         title = " ".join(title.splitlines())
         if title != self.title.text():
             self.title.setText(title)
@@ -177,7 +175,7 @@ class QueueRow(QWidget):
         request = job.request
         fmt = format_name(request)
         size = _size(progress.total_bytes) if progress and progress.total_bytes else ""
-        state = _display_state(job)
+        state = job.state
         percent = f"{self.meter.percent:.0f}%"
         if state is JobState.DOWNLOADING:
             parts = [(percent, TEXT), (self.meter.label, SECONDARY)]
@@ -311,7 +309,6 @@ class QueueView(QWidget):
         self.controller = controller
         self.appearance = Appearance()
         self.rows: dict[str, QueueRow] = {}
-        self._retry_row: QueueRow | None = None
         self._moving: tuple[QueueRow, ...] = ()
         outer = box(self, True)
         self.stack = QStackedWidget()
@@ -389,33 +386,18 @@ class QueueView(QWidget):
             row.final_size = size
             row._metrics()
 
-    def retry(self, row: QueueRow) -> None:
-        # enqueue emits QUEUED synchronously on the GUI thread. Retain the
-        # widget and list position, but give the worker a fresh cancellation
-        # token and job ID so late events cannot affect this attempt.
-        self._retry_row = row
-        try:
-            self.controller.retry(row.job.job_id)
-        finally:
-            self._retry_row = None
-
     @Slot(Job)
     def refresh(self, job: Job) -> None:
         if not isinstance(job.request, DownloadRequest):
             return
         row = self.rows.get(job.job_id)
-        if (row is None and self._retry_row and job.state is JobState.QUEUED
-                and self._retry_row.job.request is job.request):
-            row, self._retry_row = self._retry_row, None
-            self.controller.jobs.pop(row.job.job_id, None)
-            row.job = job
-            self.rows = {item.job.job_id: item for item in self.rows.values()}
         changed = row is None or row._stage != job.state
         if row is None:
             row = self.rows[job.job_id] = QueueRow(self, job)
             self.listing.addWidget(row)
             self.stack.setCurrentWidget(self.scroll)
         else:
+            row.job = job
             row.refresh()
         if changed:
             self._summarize()
@@ -442,7 +424,7 @@ class QueueView(QWidget):
         self._summarize()
 
     def _summarize(self) -> None:
-        counts = Counter(_display_state(row.job) for row in self.rows.values())
+        counts = Counter(row.job.state for row in self.rows.values())
         total = len(self.rows)
         parts = [f"{total} TASK" + ("" if total == 1 else "S")]
         for state in (JobState.DOWNLOADING, JobState.POSTPROCESSING, JobState.QUEUED, JobState.CANCELLING,

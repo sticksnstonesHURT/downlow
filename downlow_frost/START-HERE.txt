@@ -5,7 +5,10 @@ Extract the entire archive into a writable folder. Keep bin and _internal
 beside Downlow-Frost. Double-click Downlow-Frost.exe on Windows. On Linux,
 run ./Downlow-Frost from the extracted directory in a desktop session.
 
-Paste a media link, or drag in a text file containing one link per line.
+Paste media links, or drag in a text file containing one link per line.
+Each link gets its own row. Downloads run one at a time. Cancel or retry
+an individual row without affecting the others. Use Playlist for a single
+playlist link to keep all its items together.
 Choose a subtitle preset and click Download, or use Fetch to see the
 video's title, qualities and all available subtitle languages. Choose
 Audio for MP3 or original audio. The original codec depends on the source.

@@ -2,8 +2,10 @@
 import json
 import os
 import re
+import shutil
 import tempfile
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 from threading import Lock
 
@@ -166,3 +168,20 @@ def get_cookie_args(effective: CookieSettings) -> list[str]:
     if effective.file:
         return ["--cookies", effective.file]
     return ["--cookies-from-browser", effective.browser] if effective.browser else []
+
+
+@contextmanager
+def cookie_input(command: list[str]) -> Iterator[list[str]]:
+    """Give each yt-dlp invocation a private writable jar, including metadata probes."""
+    if "--cookies" not in command:
+        yield command
+        return
+    index = command.index("--cookies") + 1
+    # yt-dlp saves session changes back to --cookies, even on failure. Keep the
+    # original path in the request so an inspection can still match a download.
+    with tempfile.TemporaryDirectory(prefix="downlow-session-") as directory:
+        with open(command[index], "rb") as source, tempfile.NamedTemporaryFile(
+            dir=directory, suffix=".txt", delete=False,
+        ) as jar:
+            shutil.copyfileobj(source, jar)
+        yield [*command[:index], jar.name, *command[index + 1:]]

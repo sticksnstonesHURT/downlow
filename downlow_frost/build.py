@@ -3,6 +3,7 @@ import json
 import os
 import platform
 import shutil
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -11,6 +12,8 @@ from tempfile import TemporaryDirectory
 PACKAGE = Path(__file__).resolve().parent
 ROOT = PACKAGE.parent
 NAME = "Downlow-Frost"
+PE_MACHINES = {"x64": 0x8664, "arm64": 0xAA64}
+ELF_MACHINES = {"x64": 62, "arm64": 183}
 
 
 def _run(command, **options) -> subprocess.CompletedProcess:
@@ -18,15 +21,24 @@ def _run(command, **options) -> subprocess.CompletedProcess:
     return subprocess.run(command, check=True, creationflags=flags, **options)
 
 
-def check_windows_gui(exe: Path) -> None:
-    """Reject a console bootloader even if its startup check succeeds."""
+def check_binary(exe: Path, target: str, *, gui: bool = False) -> None:
+    """Reject emulated, 32-bit or mislabeled binaries before running the app."""
+    system, cpu = target.split("-")
     with exe.open("rb") as stream:
-        dos = stream.read(64)
-        stream.seek(int.from_bytes(dos[60:64], "little"))
+        start = stream.read(64)
+        if system == "linux":
+            if (not start.startswith(b"\x7fELF\x02\x01")
+                    or int.from_bytes(start[18:20], "little") != ELF_MACHINES[cpu]):
+                raise RuntimeError(f"{exe.name} is not a {target} ELF64 binary")
+            return
+        stream.seek(int.from_bytes(start[60:64], "little"))
         header = stream.read(24 + 70)
-    # The subsystem field is 68 bytes into either PE optional header.
-    if (not dos.startswith(b"MZ") or not header.startswith(b"PE\0\0")
-            or header[24:26] not in (b"\x0b\x01", b"\x0b\x02") or header[92:94] != b"\x02\x00"):
+    if (system != "windows" or not start.startswith(b"MZ") or len(header) != 94
+            or not header.startswith(b"PE\0\0") or header[24:26] != b"\x0b\x02"
+            or int.from_bytes(header[4:6], "little") != PE_MACHINES[cpu]):
+        raise RuntimeError(f"{exe.name} is not a {target} PE32+ binary")
+    # The app must be windowed. The bundled tools use the console subsystem.
+    if gui and header[92:94] != b"\x02\x00":
         raise RuntimeError(f"{exe.name} must use the Windows GUI subsystem (2)")
 
 
@@ -49,7 +61,7 @@ def target_name() -> str:
     cpu = {"amd64": "x64", "x86_64": "x64", "aarch64": "arm64", "arm64": "arm64"}.get(
         platform.machine().lower()
     )
-    if not system or not cpu:
+    if not system or not cpu or struct.calcsize("P") != 8:
         raise SystemExit("Build on Windows or Linux using x64 or ARM64 Python.")
     return f"{system}-{cpu}"
 
@@ -94,10 +106,14 @@ def freeze(output: Path) -> Path:
 
 def archive(app: Path, target: str, output: Path) -> Path:
     """Check the packaged entry point, then archive the entire folder."""
-    exe = app / (NAME + ".exe" if target.startswith("windows-") else NAME)
-    if target.startswith("windows-"):
-        check_windows_gui(exe)
-    else:
+    if target != target_name():
+        raise RuntimeError(f"Cannot build {target} on a {target_name()} host")
+    suffix = ".exe" if target.startswith("windows-") else ""
+    exe = app / (NAME + suffix)
+    check_binary(exe, target, gui=True)
+    for tool in ("yt-dlp", "ffmpeg", "ffprobe", "deno"):
+        check_binary(app / "bin" / (tool + suffix), target)
+    if target.startswith("linux-"):
         check_linux_plugins(app)
     with TemporaryDirectory(prefix="frost-check-") as temp:
         report = Path(temp) / "desktop.json"

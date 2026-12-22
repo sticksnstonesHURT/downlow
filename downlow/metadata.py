@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from threading import Event
 
-from .config import get_cookie_args
+from .config import cookie_input, get_cookie_args
 from .models import CookieSettings, Resolution, SubtitleTrack, ToolSet, VideoMetadata
 from .runner import run_process
 from .targets import classify
@@ -107,6 +107,7 @@ def parse_metadata(info: object) -> VideoMetadata:
 @contextmanager
 def inspect_video(
     url: str, tools: ToolSet, cookies: CookieSettings, *, cancel: Event | None = None,
+    options: tuple[str, ...] = (),
 ) -> Iterator[Inspection]:
     classify((url,))
     if not tools.yt_dlp:
@@ -115,11 +116,12 @@ def inspect_video(
         base = Path(folder) / "video"
         path = base.with_suffix(".info.json")
         command = [
-            tools.yt_dlp, "--no-playlist", "--write-info-json", "--skip-download",
+            tools.yt_dlp, *options, "--no-playlist", "--write-info-json", "--skip-download",
             "--socket-timeout", "30", "-o", str(base),
             *get_js_runtime_args(tools.deno), *get_cookie_args(cookies), url,
         ]
-        fetch = run_process(command, timeout=60, cancel=cancel)
+        with cookie_input(command) as args:
+            fetch = run_process(args, timeout=60, cancel=cancel)
         if fetch.returncode or not path.is_file():
             raise MetadataError("Could not fetch video info:", fetch.stdout + "\n" + fetch.stderr)
         try:
