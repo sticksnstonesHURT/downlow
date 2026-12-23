@@ -23,7 +23,7 @@ tar -xzf Downlow-Frost-linux-arm64.tar.gz
 ./Downlow-Frost/Downlow-Frost
 ```
 
-The Windows preview is unsigned. Check the ZIP against `SHA256SUMS` using `Get-FileHash .\Downlow-Frost-windows-arm64.zip` in PowerShell. The Windows GUI executable opens without a console. The app needs a graphical desktop. On Linux it prefers Wayland when available and respects an explicit `QT_QPA_PLATFORM`.
+The Windows build is unsigned. Check the ZIP against `SHA256SUMS` using `Get-FileHash .\Downlow-Frost-windows-arm64.zip` in PowerShell, substituting your archive name. The Windows GUI executable opens without a console. The app needs a graphical desktop. On Linux it prefers Wayland when available and respects an explicit `QT_QPA_PLATFORM`.
 
 ## Use Frost
 
@@ -55,7 +55,7 @@ python -m pip install -r requirements-gui.txt
 python -B -m downlow.gui
 ```
 
-`python -m downlow_frost` starts the same application. The native modules used by Frost also work with just `PySide6-Essentials==6.12.1` and its matching Shiboken runtime. This is the smaller Qt dependency used for the Windows ARM64 preview.
+`python -m downlow_frost` starts the same application. Use the pinned PySide6 version in `requirements-gui.txt` to match the release builds.
 
 Build natively with Python 3.12 on Windows or Linux. AMD64 and x86_64 produce `x64` archives. ARM64 and AArch64 produce `arm64` archives. The build uses PyInstaller and the existing checksum-enforcing `scripts/fetch_tools.py` with the matching target. It checks the architecture of the application and all four tools before starting the packaged app. Windows builds require a GUI bootloader. Linux builders need the Qt Wayland and XCB libraries, including `libxcb-cursor0`, `libxcb-icccm4`, `libxcb-keysyms1`, `libxkbcommon-x11-0` and `libsm6` on Ubuntu. The build checks both platform plugins with `ldd`.
 
@@ -72,7 +72,7 @@ Append `--check-desktop --check-output desktop.json` to the executable or source
 
 Run **Actions → Package → Run workflow** on the branch to test all four platforms before tagging. Packaging runs manually or through the Release workflow. Each Frost archive has a separate `.sha256` workflow artifact. To reproduce the archive check locally, run `python -B -m downlow_frost.build --release-version dev --verify-archive`. This builds for the host, records the label in `VERSIONS.txt`, then extracts and tests the frozen app and tools offscreen.
 
-A `vX.Y.Z` tag publishes four CLI and four Frost archives. `SHA256SUMS` covers all eight. The original `checksums.sha256` covers only the CLI. Review redistribution notices and signing before public distribution.
+A `vX.Y.Z` tag publishes four CLI and four Frost archives. `SHA256SUMS` covers all eight. The original `checksums.sha256` covers only the CLI. Each Frost archive includes the [Downlow license](../LICENSE), [third-party notices](../THIRD_PARTY_LICENSES.md) and the accompanying `licenses/` directory.
 
 ## Bundled fonts
 

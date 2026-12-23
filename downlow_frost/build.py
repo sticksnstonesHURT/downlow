@@ -98,6 +98,9 @@ def freeze(output: Path) -> Path:
         )
     app = output / NAME
     shutil.copyfile(PACKAGE / "START-HERE.txt", app / "START-HERE.txt")
+    for notice in ("LICENSE", "THIRD_PARTY_LICENSES.md"):
+        shutil.copyfile(ROOT / notice, app / notice)
+    shutil.copytree(ROOT / "licenses", app / "licenses")
     for path in (Path(os.__file__).parent / "LICENSE.txt", Path(sys.base_prefix) / "LICENSE.txt"):
         if path.is_file():
             shutil.copyfile(path, app / "Python-LICENSE.txt")
