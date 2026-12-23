@@ -72,7 +72,7 @@ The same command works for video and audio. Press Enter at each prompt for the b
 | MP3 | `2` for audio only, then `1` for MP3. |
 | Original audio | `2` for audio only, then `2` for the original or `3` for both original and MP3. |
 
-At the SponsorBlock prompt, Enter keeps the full recording. Video merges use MKV by default. Choose MP4 in Frost's **Settings → Container** to change it for both apps.
+At the SponsorBlock prompt, Enter keeps the full recording. Video merges default to MKV. Set `"container": "mp4"` in `~/.yt-cli/config.json` or choose MP4 in Frost's **Settings → Container**. `YT_CONTAINER=mp4` overrides the saved setting. A flag such as `--container mp4` or `--mkv` takes priority for one run.
 
 https://github.com/user-attachments/assets/9b9afc33-11f6-4f60-8ad8-2458d56668d3
 
@@ -84,6 +84,8 @@ https://github.com/user-attachments/assets/9b9afc33-11f6-4f60-8ad8-2458d56668d3
 | --- | --- |
 | Start interactively | `yt` |
 | Download a link | `yt 'https://youtu.be/aqz-KE-bpKQ'` |
+| Merge video as MP4 | `yt --container mp4` or `yt --mp4` |
+| Merge video as MKV | `yt --mkv` |
 | Read a batch file | `yt links.txt` |
 | Show help | `yt --help` |
 

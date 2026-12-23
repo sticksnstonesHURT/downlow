@@ -13,7 +13,7 @@ from downlow import (
     discover_tools, load_settings, parse_targets as read_targets, save_cookie_browser,
 )
 from downlow.commands import ENGLISH_SUBTITLES, parse_quality, validate_options
-from downlow.config import VALID_BROWSERS, config_path
+from downlow.config import VALID_BROWSERS, VIDEO_CONTAINERS, config_path
 from downlow.engine import prepare_destination
 
 # Enable ANSI colors on Windows terminals
@@ -39,6 +39,8 @@ def print_help() -> None:
     print("  yt                     Interactive mode (prompts for URL or grabs from clipboard)")
     print("  yt <url> [url2 ...]    Download one or more YouTube URLs directly")
     print("  yt <links.txt>         Batch download URLs from a text file")
+    print("  yt --container <mkv|mp4>  Video merge format (also --mp4 or --mkv)")
+    print("  YT_CONTAINER           Override the saved container unless a flag is given")
     print("  yt --update / -U       Update the bundled yt-dlp binary")
     print("  yt --help / -h         Show this help message")
 
@@ -130,6 +132,26 @@ def get_clipboard() -> str:
 
 
 # ---------- Input Parsing (Single URL, Batch URLs, or .txt File) ----------
+def parse_container_args(args: list[str]) -> tuple[list[str], str | None]:
+    remaining = iter(args)
+    positional = []
+    container = None
+    for arg in remaining:
+        option = arg.lower()
+        if option in ("--mp4", "--mkv"):
+            container = option[2:]
+        elif option == "--container" or option.startswith("--container="):
+            value = next(remaining, "") if option == "--container" else arg.partition("=")[2]
+            container = value.strip().lower()
+            if not container:
+                raise ValueError("--container requires a value (mkv or mp4).")
+            if container not in VIDEO_CONTAINERS:
+                raise ValueError("Invalid --container value. Choose mkv or mp4.")
+        else:
+            positional.append(arg)
+    return positional, container
+
+
 def parse_targets(raw_input: str) -> list[str]:
     try:
         urls, source = read_targets(raw_input)
@@ -151,10 +173,10 @@ def describe_track(track: SubtitleTrack) -> str:
     return f"{track.name} [tag: {track.code}]  -->  {desc}"
 
 
-def ask_targets() -> tuple[list[str], bool]:
+def ask_targets(args: list[str]) -> tuple[list[str], bool]:
     # ---------- Get URL(s) from CLI args, Prompt, or Clipboard ----------
-    if len(sys.argv) > 1:
-        raw_input = " ".join(sys.argv[1:]).strip()
+    if args:
+        raw_input = " ".join(args).strip()
         targets = parse_targets(raw_input)
         if targets:
             preview = targets[0] if len(targets) == 1 else f"{len(targets)} URLs"
@@ -273,7 +295,13 @@ def ask_sponsorblock(is_audio_only: bool) -> SponsorBlock:
 
 def main() -> int:
     # ---------- CLI Flags ----------
-    if len(sys.argv) > 1 and sys.argv[1] in ("--help", "-h"):
+    try:
+        args, container = parse_container_args(sys.argv[1:])
+    except ValueError as e:
+        cprint(f"ERROR: {e}", RED)
+        return 1
+
+    if args and args[0] in ("--help", "-h"):
         print_help()
         return 0
 
@@ -283,7 +311,7 @@ def main() -> int:
         cprint("ERROR: yt-dlp not found (neither bundled in bin/ nor in PATH).", RED)
         return 1
 
-    if len(sys.argv) > 1 and sys.argv[1] in ("--update", "-U"):
+    if args and args[0] in ("--update", "-U"):
         cprint("Updating yt-dlp...", CYAN)
         try:
             return subprocess.run([yt_dlp_bin, "-U"], timeout=120).returncode
@@ -296,7 +324,7 @@ def main() -> int:
 
     engine = DownloadEngine(tools)
     cfg = load_settings(warn=warn)
-    targets, is_playlist = ask_targets()
+    targets, is_playlist = ask_targets(args)
     if not targets:
         return 1
 
@@ -327,7 +355,7 @@ def main() -> int:
 
     request = DownloadRequest(
         tuple(targets), destination, mode, playlist=is_playlist, cookies=cfg.cookies,
-        rate_limit=cfg.rate_limit, container=cfg.container,
+        rate_limit=cfg.rate_limit, container=container or cfg.container,
     )
     prompted_browser = None
 

@@ -67,6 +67,7 @@ def load_settings(
         "music_dir": str(Path.home() / "Downloads" / "Youtube Music"),
         "cookies_from_browser": "",
         "cookies_file": "",
+        "container": "mkv",
     }
     data = {}
     warning = None
@@ -92,10 +93,12 @@ def load_settings(
         raw = env.get(variable) or data.get(key)
         return raw if isinstance(raw, str) and raw else defaults[key]
 
-    def choice(key: str, options: tuple[str, ...], default: str) -> str:
-        raw = data.get(key)
-        name = raw.strip().lower() if isinstance(raw, str) else ""
-        return name if name in options else default
+    def choice(key: str, options: tuple[str, ...], default: str, variable: str | None = None) -> str:
+        override = env.get(variable) if variable else None
+        for raw in (override, data.get(key)):
+            if isinstance(raw, str) and (name := raw.strip().lower()) in options:
+                return name
+        return default
 
     limit = data.get("rate_limit")
     limit = limit.strip() if isinstance(limit, str) else ""
@@ -108,7 +111,7 @@ def load_settings(
             value("cookies_file", "YT_COOKIES_FILE").strip(),
         ),
         rate_limit=limit if valid_rate_limit(limit) else "",
-        container=choice("container", VIDEO_CONTAINERS, "mkv"),
+        container=choice("container", VIDEO_CONTAINERS, "mkv", "YT_CONTAINER"),
         default_mode=choice("default_mode", tuple(mode.value for mode in DownloadMode), "video"),
         default_quality=quality if type(quality) is int and quality > 0 else None,
         default_subtitles=_subtitle_preset(data.get("default_subtitles")),

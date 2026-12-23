@@ -26,6 +26,38 @@ def option(cmd, flag):
     return cmd[cmd.index(flag) + 1]
 
 
+@pytest.mark.parametrize("flags,expected", [
+    (["--container", "mp4"], "mp4"),
+    (["--container=Mp4"], "mp4"),
+    (["--mp4"], "mp4"),
+    (["--mkv"], "mkv"),
+])
+def test_container_flag_overrides_env_and_config(download, isolated_config, monkeypatch, feed_inputs, flags, expected):
+    folder, path = isolated_config
+    folder.mkdir()
+    default = "mkv" if expected == "mp4" else "mp4"
+    path.write_text(json.dumps({"container": default}), encoding="utf-8")
+    monkeypatch.setenv("YT_CONTAINER", default)
+    batch = folder / "my links.txt"
+    batch.write_text(f"{URL}\nhttps://youtu.be/two\n", encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["yt", *flags, str(batch)])
+    feed_inputs(["", "", "", ""])
+    assert yt.main() == 0
+    cmd = download.call_args.args[0]
+    assert option(cmd, "--merge-output-format") == expected
+    assert cmd[-2:] == [URL, "https://youtu.be/two"]
+    assert json.loads(path.read_text(encoding="utf-8")) == {"container": default}
+
+
+@pytest.mark.parametrize("flags", [["--container", "avi"], ["--container"], ["--container="]])
+def test_invalid_container_exits_before_download(download, monkeypatch, capsys, flags):
+    monkeypatch.setattr(sys, "argv", ["yt", URL, *flags])
+    assert yt.main() == 1
+    message = capsys.readouterr().out
+    assert yt.RED + "ERROR:" in message and "--container" in message and "mkv or mp4" in message
+    download.assert_not_called()
+
+
 def test_saved_transfer_options_keep_interactive_cli_choices(download, isolated_config, monkeypatch, feed_inputs):
     folder, path = isolated_config
     folder.mkdir()
@@ -199,4 +231,5 @@ def test_source_from_unrelated_cwd_help_without_tools(tmp_path):
         cwd=tmp_path, capture_output=True, text=True, timeout=15,
     )
     assert result.returncode == 0 and "Usage:" in result.stdout
+    assert all(name in result.stdout for name in ("--container <mkv|mp4>", "--mp4", "--mkv", "YT_CONTAINER"))
     assert result.stderr == ""
