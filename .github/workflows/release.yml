@@ -8,6 +8,20 @@ on:
 permissions:
   contents: read
 
+# One ordered inventory for re-run detection, checksum generation and publication.
+# Keep the original CLI-only checksums.sha256 alongside the complete SHA256SUMS.
+env:
+  CLI_ARCHIVES: |-
+    downlow-windows-arm64.zip
+    downlow-windows-x64.zip
+    downlow-linux-arm64.tar.gz
+    downlow-linux-x64.tar.gz
+  FROST_ARCHIVES: |-
+    Downlow-Frost-windows-arm64.zip
+    Downlow-Frost-windows-x64.zip
+    Downlow-Frost-linux-arm64.tar.gz
+    Downlow-Frost-linux-x64.tar.gz
+
 jobs:
   validate-tag:
     name: Validate semantic version tag
@@ -50,32 +64,27 @@ jobs:
             api_attempt=$((api_attempt + 1))
           done
 
-          if [ "$api_success" = true ]; then
-            if jq -e '[.assets[].name] | index("checksums.sha256") != null' "$VERIFY_DIR/release.json" >/dev/null && \
-               gh release download "$TAG" --repo "$REPO" --pattern "checksums.sha256" --dir "$VERIFY_DIR" >/dev/null 2>&1; then
-
-              all_verified=true
-              for asset in \
-                "downlow-windows-x64.zip" \
-                "downlow-windows-arm64.zip" \
-                "downlow-linux-x64.tar.gz" \
-                "downlow-linux-arm64.tar.gz"; do
-
-                api_digest="$(jq -r --arg name "$asset" '.assets[] | select(.name == $name) | .digest // empty' "$VERIFY_DIR/release.json")"
-                api_hash="${api_digest#sha256:}"
-
-                if [[ ! "$api_hash" =~ ^[a-f0-9]{64}$ ]] || \
-                   ! grep -Fqx "${api_hash}  ${asset}" "$VERIFY_DIR/checksums.sha256"; then
-                  all_verified=false
-                  break
-                fi
-              done
-
-              if [ "$all_verified" = true ]; then
-                echo "already_published=true" >> "$GITHUB_OUTPUT"
-                echo "Release $TAG assets passed SHA-256 digest verification; skipping rebuild."
-                exit 0
+          if [ "$api_success" = true ] && \
+             gh release download "$TAG" --repo "$REPO" --dir "$VERIFY_DIR" \
+               --pattern checksums.sha256 --pattern SHA256SUMS >/dev/null 2>&1; then
+            mapfile -t cli <<< "$CLI_ARCHIVES"
+            mapfile -t frost <<< "$FROST_ARCHIVES"
+            all_verified=true
+            for asset in "${cli[@]}" "${frost[@]}"; do
+              api_digest="$(jq -r --arg name "$asset" '.assets[] | select(.name == $name) | .digest // empty' "$VERIFY_DIR/release.json")"
+              if [[ ! "$api_digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+                all_verified=false
+                break
               fi
+              printf '%s  %s\n' "${api_digest#sha256:}" "$asset" >> "$VERIFY_DIR/expected"
+            done
+
+            if [ "$all_verified" = true ] && \
+               cmp -s "$VERIFY_DIR/expected" "$VERIFY_DIR/SHA256SUMS" && \
+               head -n "${#cli[@]}" "$VERIFY_DIR/expected" | cmp -s - "$VERIFY_DIR/checksums.sha256"; then
+              echo "already_published=true" >> "$GITHUB_OUTPUT"
+              echo "Release $TAG CLI and Frost assets passed SHA-256 verification; skipping rebuild."
+              exit 0
             fi
           fi
 
@@ -104,19 +113,40 @@ jobs:
           path: release-files
           merge-multiple: true
           skip-decompress: true
+          digest-mismatch: error
 
-      - name: Generate SHA-256 checksums
+      - name: Verify Frost build checksums and generate both release manifests
         working-directory: release-files
+        shell: bash
         run: |
-          sha256sum downlow-*.zip downlow-*.tar.gz > checksums.sha256
-          cat checksums.sha256
+          mapfile -t cli <<< "$CLI_ARCHIVES"
+          mapfile -t frost <<< "$FROST_ARCHIVES"
+          for archive in "${cli[@]}" "${frost[@]}"; do
+            if [[ ! -f "$archive" || ! -s "$archive" ]]; then
+              echo "Missing or empty archive: $archive" >&2
+              exit 1
+            fi
+          done
+
+          sha256sum "${cli[@]}" > checksums.sha256
+          cp checksums.sha256 SHA256SUMS
+          for archive in "${frost[@]}"; do
+            # Compare the entire record before trusting either the hash or the filename.
+            entry="$(sha256sum --binary "$archive")"
+            printf '%s\n' "$entry" | cmp - "$archive.sha256"
+            printf '%s  %s\n' "${entry%% *}" "$archive" >> SHA256SUMS
+          done
+          sha256sum --check --strict SHA256SUMS
+          cat SHA256SUMS
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v3
         with:
+          working_directory: release-files
           files: |
-            release-files/downlow-*.zip
-            release-files/downlow-*.tar.gz
-            release-files/checksums.sha256
+            ${{ env.CLI_ARCHIVES }}
+            ${{ env.FROST_ARCHIVES }}
+            checksums.sha256
+            SHA256SUMS
           generate_release_notes: true
           fail_on_unmatched_files: true

@@ -1,4 +1,5 @@
 """Build on the target OS and CPU with python -m downlow_frost.build."""
+import argparse
 import json
 import os
 import platform
@@ -104,28 +105,50 @@ def freeze(output: Path) -> Path:
     return app
 
 
-def archive(app: Path, target: str, output: Path) -> Path:
-    """Check the packaged entry point, then archive the entire folder."""
+def check_bundle(app: Path, target: str, *, run_tools: bool = False) -> None:
+    """Apply the same native checks to the staging tree and the extracted app."""
     if target != target_name():
         raise RuntimeError(f"Cannot build {target} on a {target_name()} host")
     suffix = ".exe" if target.startswith("windows-") else ""
     exe = app / (NAME + suffix)
     check_binary(exe, target, gui=True)
     for tool in ("yt-dlp", "ffmpeg", "ffprobe", "deno"):
-        check_binary(app / "bin" / (tool + suffix), target)
+        binary = app / "bin" / (tool + suffix)
+        check_binary(binary, target)
+        if run_tools:
+            flag = "-version" if tool in ("ffmpeg", "ffprobe") else "--version"
+            _run([str(binary), flag], cwd=app, timeout=30, capture_output=True)
     if target.startswith("linux-"):
         check_linux_plugins(app)
     with TemporaryDirectory(prefix="frost-check-") as temp:
         report = Path(temp) / "desktop.json"
         _run([str(exe), "--check-desktop", "--check-output", str(report)], cwd=app, timeout=45,
              env={**os.environ, "QT_QPA_PLATFORM": "offscreen"})
-        if not json.loads(report.read_text(encoding="utf-8"))["ok"]:
-            raise RuntimeError("Packaged desktop check failed")
+        result = json.loads(report.read_text(encoding="utf-8"))
+        if not result["ok"] or result["platform"] != "offscreen" or result["windows_console"]:
+            raise RuntimeError(f"Packaged desktop check failed: {result}")
+
+
+def archive(app: Path, target: str, output: Path) -> Path:
+    """Check the packaged entry point, then archive the entire folder."""
+    check_bundle(app, target)
     fmt = "zip" if target.startswith("windows-") else "gztar"
     return Path(shutil.make_archive(str(output / f"{NAME}-{target}"), fmt, app.parent, app.name))
 
 
+def check_archive(path: Path, target: str) -> None:
+    """Smoke-test the actual deliverable after relocating it outside the build tree."""
+    with TemporaryDirectory(prefix="frost-extracted-") as temp:
+        shutil.unpack_archive(path, temp, filter="data" if target.startswith("linux-") else None)
+        check_bundle(Path(temp) / NAME, target, run_tools=True)
+    print(f"Verified extracted {path.name} and all four bundled tools")
+
+
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--release-version", default="frost-preview", help="Version label in VERSIONS.txt")
+    parser.add_argument("--verify-archive", action="store_true", help="Extract and smoke-test the finished archive")
+    args = parser.parse_args()
     target = target_name()
     output = PACKAGE / "dist"
     output.mkdir(exist_ok=True)
@@ -134,9 +157,12 @@ def main() -> None:
         _run([
             sys.executable, "-B", "scripts/fetch_tools.py", "--target", target,
             "--output-dir", str(app / "bin"), "--versions-out", str(app / "VERSIONS.txt"),
-            "--release-version", "frost-preview",
+            "--release-version", args.release_version,
         ], cwd=ROOT)
-        print(archive(app, target, output))
+        path = archive(app, target, output)
+    if args.verify_archive:
+        check_archive(path, target)
+    print(path)
 
 
 if __name__ == "__main__":

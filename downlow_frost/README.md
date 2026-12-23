@@ -8,18 +8,17 @@ The preview shows sample jobs to illustrate the different row states. The app st
 
 ## Run the desktop build
 
-These local preview builds are in `downlow_frost/dist/`. Build output is ignored by Git. Each archive contains the app, Python runtime, Qt libraries, fonts and the four verified tools. Keep the entire extracted folder together.
+Choose the archive for your operating system and CPU. Local builds go to `downlow_frost/dist/`. Each archive contains the app, Python runtime, Qt libraries, fonts and the four verified tools. Keep the entire extracted folder together.
 
 | Platform | Archive | Launch |
 | --- | --- | --- |
-| Windows 11 ARM64 | `Downlow-Frost-windows-arm64.zip` | Copy the ZIP to a local Windows folder, choose Extract All, then open `Downlow-Frost\Downlow-Frost.exe`. |
-| Ubuntu 24.04 ARM64, Wayland, X11 or WSLg | `Downlow-Frost-linux-arm64.tar.gz` | Extract on the Linux filesystem and run `./Downlow-Frost/Downlow-Frost`. |
+| Windows | `Downlow-Frost-windows-x64.zip` or `Downlow-Frost-windows-arm64.zip` | Choose Extract All, then open `Downlow-Frost\Downlow-Frost.exe`. |
+| Linux, including WSLg | `Downlow-Frost-linux-x64.tar.gz` or `Downlow-Frost-linux-arm64.tar.gz` | Extract on the Linux filesystem and run `./Downlow-Frost/Downlow-Frost`. |
 
-From the repository root on WSLg, use a fresh destination directory.
+For example, on WSLg ARM64, place the release archive and `SHA256SUMS` in a fresh directory and run
 
 ```sh
-cd downlow_frost/dist
-sha256sum -c SHA256SUMS
+sha256sum --check --ignore-missing SHA256SUMS
 tar -xzf Downlow-Frost-linux-arm64.tar.gz
 ./Downlow-Frost/Downlow-Frost
 ```
@@ -69,7 +68,11 @@ python -B -m downlow_frost.build
 
 Append `--check-desktop --check-output desktop.json` to the executable or source launch command for a short startup check. It uses a temporary profile, compares the rendered panel at both Frost limits, checks all three font families and tool discovery, and exits. It does not contact a media provider. Exit code 0 means success. The optional JSON report works without a terminal.
 
-The preview archives are for local testing. Review redistribution notices for the bundled runtime and media tools and arrange release signing before public distribution. Tool versions and upstream asset hashes are recorded in `VERSIONS.txt` inside each build.
+## Packaging and releases
+
+Run **Actions → Package → Run workflow** on the branch to test all four platforms before tagging. Packaging runs manually or through the Release workflow. Each Frost archive has a separate `.sha256` workflow artifact. To reproduce the archive check locally, run `python -B -m downlow_frost.build --release-version dev --verify-archive`. This builds for the host, records the label in `VERSIONS.txt`, then extracts and tests the frozen app and tools offscreen.
+
+A `vX.Y.Z` tag publishes four CLI and four Frost archives. `SHA256SUMS` covers all eight. The original `checksums.sha256` covers only the CLI. Review redistribution notices and signing before public distribution.
 
 ## Bundled fonts
 
