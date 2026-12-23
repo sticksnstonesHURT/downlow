@@ -132,7 +132,7 @@ def validate_bundle(dist_dir: Path) -> None:
         cfg_file = fake_home / ".yt-cli" / "config.json"
         assert cfg_file.is_file(), f"Config file was not created at {cfg_file}"
         cfg_data = json.loads(cfg_file.read_text(encoding="utf-8"))
-        assert set(cfg_data.keys()) == {"video_dir", "music_dir", "cookies_from_browser", "cookies_file"}
+        assert set(cfg_data.keys()) == {"video_dir", "music_dir", "cookies_from_browser", "cookies_file", "container"}
 
         # 4. Existing user config is never overwritten on subsequent runs
         custom_cfg = {
