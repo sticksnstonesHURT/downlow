@@ -33,21 +33,21 @@ Each [GitHub release](https://github.com/sticksnstonesHURT/downlow/releases) inc
 
 ## Start with the CLI
 
-Open a terminal **inside the extracted `yt` folder**. Try the sample or substitute your own link. Only download media you have permission to save.
+Add the extracted `yt` folder to your `PATH` once so you can run `yt` from anywhere (keep `yt` inside its extracted folder so it finds the bundled `bin/` tools):
 
-**Linux · Bash**
+- **Linux / WSL (Bash):** `echo 'export PATH="/path/to/yt:$PATH"' >> ~/.bashrc && source ~/.bashrc`
+- **Windows (PowerShell):** `[Environment]::SetEnvironmentVariable("Path", "$env:Path;C:\path\to\yt", "User")` *(then open a new terminal)*
+
+*(Skipping `PATH`? Run `./yt` on Linux or `.\yt.exe` in PowerShell from inside the extracted `yt` folder.)*
+
+Run `yt` on its own to start interactively (paste a link or press Enter to use your clipboard), or pass a link directly. Only download media you have permission to save.
 
 ```bash
-./yt 'https://youtu.be/aqz-KE-bpKQ'
+yt
+yt 'https://youtu.be/aqz-KE-bpKQ'
 ```
 
-**Windows · PowerShell**
-
-```powershell
-.\yt.exe 'https://youtu.be/aqz-KE-bpKQ'
-```
-
-The same command works for video and audio. **Press Enter at each prompt** for the best available video with audio, no subtitles and no cuts.
+The same command works for video and audio. Press Enter at each prompt for the best available video with audio, no subtitles and no cuts.
 
 | To get | Choose at the prompts |
 | --- | --- |
@@ -56,39 +56,36 @@ The same command works for video and audio. **Press Enter at each prompt** for t
 | MP3 | `2` for audio only, then `1` for MP3. |
 | Original audio | `2` for audio only, then `2` for the original or `3` for both original and MP3. |
 
-At the SponsorBlock prompt, **Enter** keeps the full recording. Video merges use MKV by default. Choose MP4 in Frost's **Settings → Container** to change it for both apps.
+At the SponsorBlock prompt, Enter keeps the full recording. Video merges use MKV by default. Choose MP4 in Frost's **Settings → Container** to change it for both apps.
 
 https://github.com/user-attachments/assets/9b9afc33-11f6-4f60-8ad8-2458d56668d3
 
-*Sample sessions with shortened output. Available tracks, resolutions and sizes vary by video.*
-
 ### Playlists, batches and help
 
-| Task | Bash | PowerShell |
-| --- | --- | --- |
-| Start interactively | `./yt` | `.\yt.exe` |
-| Read a batch file | `./yt links.txt` | `.\yt.exe .\links.txt` |
-| Show help | `./yt --help` | `.\yt.exe --help` |
+| Task | Command |
+| --- | --- |
+| Start interactively | `yt` |
+| Download a link | `yt 'https://youtu.be/aqz-KE-bpKQ'` |
+| Read a batch file | `yt links.txt` |
+| Show help | `yt --help` |
 
-- **Playlist** — At the interactive prompt, paste the playlist URL or press Enter to read the clipboard. For a video inside a playlist, choose `1` for that video or `2` for the whole list.
-- **Batch** — Save `links.txt` beside the executable with one URL per line. Choose options once for the batch. Video batches and playlists offer English subtitles when available.
+- **Playlist** — Run `yt` and paste the playlist URL (or press Enter to read the clipboard). For a video inside a playlist, choose `1` for that video or `2` for the whole list.
+- **Batch** — Save `links.txt` with one URL per line and run `yt links.txt`. Choose options once for the batch. Video batches and playlists offer English subtitles when available.
 - **Version** — Open `VERSIONS.txt` in the extracted folder for the release and bundled tool versions.
 
 ### When a link needs sign-in
 
 In Frost, choose a signed-in browser or a Netscape-format `cookies.txt` under **Settings → Browser Cookies**. The CLI shares that setting. An existing file takes priority.
 
-**Bash · use Firefox for one run**
-
 ```bash
-YT_COOKIES_BROWSER=firefox ./yt
+# Bash · use Firefox for one run
+YT_COOKIES_BROWSER=firefox yt
 ```
 
-**PowerShell · use an export in your home folder for this session**
-
 ```powershell
+# PowerShell · use an export in your home folder for this session
 $env:YT_COOKIES_FILE = "$HOME\cookies.txt"
-.\yt.exe
+yt
 ```
 
 ## Quick answers
