@@ -108,6 +108,16 @@ jobs:
           --versions-out dist/yt/VERSIONS.txt
           --release-version "$RELEASE_VERSION"
 
+      - name: Copy license and third-party notices
+        shell: bash
+        run: |
+          rm -rf dist/yt/licenses
+          cp LICENSE THIRD_PARTY_LICENSES.md dist/yt/
+          cp -R licenses dist/yt/licenses
+          test -f dist/yt/LICENSE
+          test -f dist/yt/THIRD_PARTY_LICENSES.md
+          test -d dist/yt/licenses
+
       - name: Validate packaged artifact
         run: python scripts/validate_package.py dist/yt
 
