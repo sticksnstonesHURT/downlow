@@ -22,9 +22,24 @@ def test_load_config_creates_default_file(isolated_config):
     assert cfg_dir.is_dir()
     assert cfg_file.is_file()
     saved = json.loads(cfg_file.read_text(encoding="utf-8"))
-    assert set(saved.keys()) == {"video_dir", "music_dir", "cookies_from_browser", "cookies_file"}
+    assert set(saved) == {"video_dir", "music_dir", "cookies_from_browser", "cookies_file", "container"}
+    assert saved["container"] == cfg.container == "mkv"
     assert cfg.cookies.browser == ""
     assert cfg.cookies.file == ""
+
+
+@pytest.mark.parametrize("saved,override,expected", [
+    (" MP4 ", None, "mp4"),
+    ("mp4", "  ", "mp4"),
+    ("mp4", "avi", "mp4"),
+    ("mkv", " Mp4 ", "mp4"),
+    ("avi", "mov", "mkv"),
+])
+def test_container_precedence(tmp_path, saved, override, expected):
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({"container": saved}), encoding="utf-8")
+    env = {} if override is None else {"YT_CONTAINER": override}
+    assert config.load_settings(path, env).container == expected
 
 
 def test_load_config_reads_file_values(isolated_config, tmp_path):

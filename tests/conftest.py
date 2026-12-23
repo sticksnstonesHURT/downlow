@@ -12,7 +12,7 @@ def isolated_config(tmp_path, monkeypatch):
     cfg_dir = tmp_path / ".yt-cli"
     cfg_file = cfg_dir / "config.json"
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
-    for var in ("YT_VIDEO_DIR", "YT_MUSIC_DIR", "YT_COOKIES_BROWSER", "YT_COOKIES_FILE"):
+    for var in ("YT_VIDEO_DIR", "YT_MUSIC_DIR", "YT_COOKIES_BROWSER", "YT_COOKIES_FILE", "YT_CONTAINER"):
         monkeypatch.delenv(var, raising=False)
     return cfg_dir, cfg_file
 
